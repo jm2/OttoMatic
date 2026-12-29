@@ -8,7 +8,6 @@ import multiprocessing
 import os
 import os.path
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -16,19 +15,20 @@ import tempfile
 import urllib.request
 import zipfile
 
-def parse_metadata(version_dot_h):
-    metadata = {}
-    with open(version_dot_h) as version_header:
-        for version_line in version_header.readlines():
-            version_line = version_line.strip()
-            match = re.match(r"#define\s+([A-Z_]+)\s+(.+)", version_line)
-            if not match:
+def parse_properties(path):
+    properties = {}
+    with open(path, encoding="utf-8") as property_file:
+        for line_number, raw_line in enumerate(property_file, start=1):
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
                 continue
-            key = match[1]
-            value = match[2]
-            value = value.removeprefix('"').removesuffix('"')
-            metadata[key] = value
-    return metadata
+            key, separator, value = line.partition("=")
+            if not separator or not key or not value:
+                raise ValueError(f"Malformed property at {path}:{line_number}")
+            if key in properties:
+                raise ValueError(f"Duplicate property {key} at {path}:{line_number}")
+            properties[key] = value
+    return properties
 
 #----------------------------------------------------------------
 
@@ -39,21 +39,24 @@ dist_dir            = os.path.abspath(root_dir + "/dist")
 build_dir           = os.path.abspath(root_dir + "/build")
 cache_dir           = os.path.abspath(tempfile.gettempdir() + "/pangea-games-build-cache")
 
-game_metadata       = parse_metadata(src_dir + "/Headers/version.h")
+game_metadata       = parse_properties(root_dir + "/version.properties")
+required_metadata   = ("GAME_NAME", "GAME_FULL_NAME", "GAME_IDENTIFIER", "GAME_VERSION")
+missing_metadata    = [key for key in required_metadata if not game_metadata.get(key)]
+if missing_metadata:
+    raise ValueError(f"Missing required metadata: {', '.join(missing_metadata)}")
 game_name           = game_metadata["GAME_NAME"]  # no spaces
 game_name_human     = game_metadata["GAME_FULL_NAME"]  # spaces and other special characters allowed
 game_package        = game_metadata["GAME_IDENTIFIER"]  # unique package identifier
 game_ver            = game_metadata["GAME_VERSION"]
+if len(game_ver.split(".")) != 3 or not all(part.isdigit() for part in game_ver.split(".")):
+    raise ValueError(f"GAME_VERSION must be a three-part numeric version, got {game_ver!r}")
 game_docs           = ["CHANGELOG.md", "SECRETS.md", "docs/*.pdf"]
 
-sdl_ver             = "3.2.22"
+# SDL comes from the pinned extern/SDL3 submodule; only the AppImage tools are downloaded.
 appimagetool_ver    = "1.9.0"
 linuxdeploy_ver     = "1-alpha-20250213-2"
 
 lib_hashes = {  # sha-256
-    f"SDL3-{sdl_ver}.dmg":              "8c758e11fb4437e07e1eedc191105029fe08c9eace8219821953616bfb4f293c",
-    f"SDL3-{sdl_ver}.tar.gz":           "f29d00cbcee273c0a54f3f32f86bf5c595e8823a96b1d92a145aac40571ebfcc",
-    f"SDL3-devel-{sdl_ver}-VC.zip":     "093821fcd2b0eafedc86e93713687136872a6556966db036feba2672f58586ed",
     "appimagetool-aarch64.AppImage":    "04f45ea45b5aa07bb2b071aed9dbf7a5185d3953b11b47358c1311f11ea94a96",
     "appimagetool-x86_64.AppImage":     "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1",
     "linuxdeploy-aarch64.AppImage":     "06706ac8189797dccd36bd384105892cb5e6e71f784f4df526cc958adc223cd6",
@@ -78,8 +81,11 @@ if SYSTEM == "Darwin":
     help_build = "build app from Xcode project"
     help_package = "package up the game into a DMG"
 elif SYSTEM == "Windows":
-    default_generator = "Visual Studio 17 2022"
-    default_architecture = "x64"
+    default_generator = "Visual Studio 18 2026"
+    if MACHINE == "ARM64":
+        default_architecture = "ARM64"
+    else:
+        default_architecture = "x64"
     help_configure = f"generate {default_generator} solution"
     help_build = f"build exe from {default_generator} solution"
     help_package = "package up the game into a ZIP"
@@ -90,7 +96,7 @@ else:
     help_build = "build binary"
     help_package = "package up the game into an AppImage"
 
-parser.add_argument("-1", "--dependencies", default=False, action="store_true", help="step 1: fetch and set up dependencies (SDL)")
+parser.add_argument("-1", "--dependencies", default=False, action="store_true", help="step 1: validate source submodules")
 parser.add_argument("-2", "--configure", default=False, action="store_true", help=f"step 2: {help_configure}")
 parser.add_argument("-3", "--build", default=False, action="store_true", help=f"step 3: {help_build}")
 parser.add_argument("-4", "--package", default=False, action="store_true", help=f"step 4: {help_package}")
@@ -110,9 +116,20 @@ parser.add_argument("--dist-dir", metavar="<dir>", default=dist_dir,
 parser.add_argument("--print-artifact-name", default=False, action="store_true",
         help="print artifact name and exit")
 
+if SYSTEM == "Darwin":
+    parser.add_argument("--macos-signing-identity", metavar="<identity>",
+        default=os.environ.get("CODE_SIGN_IDENTITY", ""),
+        help="code-sign the macOS app with this identity (default: $CODE_SIGN_IDENTITY, else unsigned)")
+
 if SYSTEM == "Linux":
     parser.add_argument("--system-sdl", default=False, action="store_true",
-        help="use system SDL instead of building SDL from scratch")
+        help="use system SDL instead of building SDL from the extern/SDL3 submodule")
+
+    parser.add_argument("--no-appimage", default=False, action="store_true",
+        help="stop at the AppDir in step 4 instead of making an AppImage")
+
+    parser.add_argument("--gles3", default=False, action="store_true",
+        help="render through OpenGL ES 3.0 instead of desktop OpenGL")
 
 args = parser.parse_args()
 
@@ -120,15 +137,6 @@ dist_dir = os.path.abspath(args.dist_dir)
 build_dir = os.path.abspath(args.build_dir)
 
 #----------------------------------------------------------------
-
-@contextlib.contextmanager
-def chdir(path):
-    origin = os.getcwd()
-    try:
-        os.chdir(path)
-        yield
-    finally:
-        os.chdir(origin)
 
 def die(message):
     print(f"\x1b[1;31m{message}\x1b[0m", file=sys.stderr)
@@ -213,13 +221,17 @@ def zipdir(zipname, topleveldir, arc_topleveldir):
 class Project:
     def __init__(self, dir_name):
         self.dir_name = dir_name
-        self.gen_args = []
+        self.gen_args = [
+            "-DBUILD_SDL_FROM_SOURCE=ON",
+            f"-DOTTO_SDL_SOURCE_DIR={libs_dir}/SDL3",
+        ]
         self.gen_env = {}
         self.build_configs = []
         self.build_args = []
+        self.use_system_sdl = False
 
     def prepare_dependencies(self):
-        raise NotImplementedError("prepare_dependencies not implemented for this platform")
+        pass
 
     def configure(self):
         fatlog(f"Configuring {self.dir_name}")
@@ -259,6 +271,7 @@ class Project:
     def copy_documentation(self, appdir, everything=True):
         shutil.copy(f"{self.dir_name}/ReadMe.txt", f"{appdir}")
         shutil.copy(f"LICENSE.md", f"{appdir}/License.txt")
+        shutil.copy("THIRD-PARTY-LICENSES.md", appdir)
         if not everything:
             return
         os.makedirs(f"{appdir}/Documentation")
@@ -279,14 +292,7 @@ class WindowsProject(Project):
         self.build_args = ["-m"]  # multiprocessor compilation
 
     def get_artifact_name(self):
-        return f"{game_name}-{game_ver}-windows-x64.zip"
-
-    def prepare_dependencies(self):
-        rmtree_if_exists(f"{libs_dir}/SDL3")
-
-        sdl_zip_path = get_package(f"https://libsdl.org/release/SDL3-devel-{sdl_ver}-VC.zip")
-        shutil.unpack_archive(sdl_zip_path, libs_dir)
-        shutil.move(f"{libs_dir}/SDL3-{sdl_ver}", f"{libs_dir}/SDL3")
+        return f"{game_name}-{game_ver}-windows-{args.A}.zip"
 
     def package(self):
         release_config = self.build_configs[0]
@@ -318,106 +324,122 @@ class MacProject(Project):
         super().__init__(dir_name)
         self.build_configs = ["RelWithDebInfo"]
         self.build_args += ["-j", str(NPROC), "-quiet"]
+        self.gen_args += ["-DSDL_STATIC=ON", "-DSDL_SHARED=OFF"]
+        self.signing_identity = args.macos_signing_identity
+        self.gen_args += [f"-DOTTO_MACOS_CODE_SIGN_IDENTITY={self.signing_identity}"]
+
+    def get_configured_signing_identity(self):
+        if self.signing_identity:
+            return self.signing_identity
+
+        cache_path = os.path.join(self.dir_name, "CMakeCache.txt")
+        with contextlib.suppress(FileNotFoundError):
+            with open(cache_path, encoding="utf-8") as cache_file:
+                prefix = "OTTO_MACOS_CODE_SIGN_IDENTITY:STRING="
+                for line in cache_file:
+                    if line.startswith(prefix):
+                        return line[len(prefix):].rstrip("\r\n")
+
+        return ""
+
+    def verify_code_signature(self, app_path):
+        if not self.get_configured_signing_identity():
+            return
+
+        call(["codesign", "--verify", "--deep", "--strict",
+            "--all-architectures", "--verbose=2", app_path])
+        call(["codesign", "--display", "--verbose=2", app_path])
+
+    def build(self):
+        super().build()
+        release_config = self.build_configs[0]
+        self.verify_code_signature(
+            f"{self.dir_name}/{release_config}/{game_name}.app")
 
     def get_artifact_name(self):
         return f"{game_name}-{game_ver}-mac.dmg"
 
-    def prepare_dependencies(self):
-        sdl3_framework = "SDL3.xcframework/macos-arm64_x86_64/SDL3.framework"
-        sdl3_framework_target_path = f"{libs_dir}/SDL3.framework"
-
-        rmtree_if_exists(sdl3_framework_target_path)
-
-        sdl_dmg_path = get_package(f"https://libsdl.org/release/SDL3-{sdl_ver}.dmg")
-
-        # Mount the DMG and copy SDL3.framework to extern/
-        with tempfile.TemporaryDirectory() as mount_point:
-            call(["hdiutil", "attach", sdl_dmg_path, "-mountpoint", mount_point, "-quiet"])
-            shutil.copytree(f"{mount_point}/{sdl3_framework}", sdl3_framework_target_path, symlinks=True)
-            call(["hdiutil", "detach", mount_point, "-quiet"])
-
-        if "CODE_SIGN_IDENTITY" in os.environ:
-            call(["codesign", "--force", "--timestamp", "--sign", os.environ["CODE_SIGN_IDENTITY"], sdl3_framework_target_path])
-        else:
-            print("SDL will not be codesigned. Set the CODE_SIGN_IDENTITY environment variable if you want to sign it.")
-
     def package(self):
         release_config = self.build_configs[0]
-        appdir = f"{self.dir_name}/{release_config}"
-
-        # Human-friendly name for .app
-        os.rename(f"{appdir}/{game_name}.app", f"{appdir}/{game_name_human}.app")
-
-        self.copy_documentation(appdir)
+        source_app = f"{self.dir_name}/{release_config}/{game_name}.app"
 
         rm_if_exists(self.get_artifact_path())
-        call(["hdiutil", "create",
-            "-fs", "HFS+",
-            "-srcfolder", appdir,
-            "-volname", f"{game_name_human} {game_ver}",
-            self.get_artifact_path()])
+        os.makedirs(cache_dir, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=f"{game_name}-dmg-", dir=cache_dir) as staging_dir:
+            # Human-friendly name for the .app; the build tree keeps its own copy intact.
+            staged_app = os.path.join(staging_dir, f"{game_name_human}.app")
+            shutil.copytree(source_app, staged_app, symlinks=True)
+            self.copy_documentation(staging_dir)
+
+            self.verify_code_signature(staged_app)
+
+            call(["hdiutil", "create",
+                "-ov",
+                "-format", "UDZO",
+                "-imagekey", "zlib-level=9",
+                "-fs", "HFS+",
+                "-srcfolder", staging_dir,
+                "-volname", f"{game_name_human} {game_ver}",
+                self.get_artifact_path()])
 
 
 class LinuxProject(Project):
-    def __init__(self, dir_name, config_name, custom_sdl_path):
+    def __init__(self, dir_name, config_name, use_system_sdl, make_appimage, gles3):
         super().__init__(dir_name)
 
         self.gen_args += ["-DCMAKE_BUILD_TYPE=" + config_name]
         self.build_args += ["-j", str(NPROC)]
         self.build_configs = [config_name]
+        self.make_appimage = make_appimage
 
-        if custom_sdl_path:
-            self.gen_env["SDL3_DIR"] = custom_sdl_path
-            self.use_system_sdl = False
-        else:
-            self.use_system_sdl = True
+        self.use_system_sdl = use_system_sdl
+        if self.use_system_sdl:
+            self.gen_args += ["-DBUILD_SDL_FROM_SOURCE=OFF"]
+
+        if gles3:
+            self.gen_args += ["-DOTTO_USE_GLES3=ON"]
 
     def get_artifact_name(self, extension=None):
         if extension is None:
-            extension = ".AppImage"
+            extension = ".AppImage" if self.make_appimage else ".AppDir"
 
         return f"{game_name}-{game_ver}-linux-{MACHINE}{extension}"
 
-    def prepare_dependencies(self):
-        if self.use_system_sdl:
-            return
-
-        sdl_source_dir = f"{libs_dir}/SDL3-{sdl_ver}"
-        sdl_build_dir = f"{sdl_source_dir}/build"
-        sdl_prefix_dir = f"{sdl_source_dir}/install"
-        rmtree_if_exists(sdl_source_dir)
-
-        sdl_zip_path = get_package(f"https://libsdl.org/release/SDL3-{sdl_ver}.tar.gz")
-        shutil.unpack_archive(sdl_zip_path, libs_dir)
-
-        with chdir(sdl_source_dir):
-            call(["cmake", "-S", ".", "-B", "build", f"-DCMAKE_INSTALL_PREFIX={sdl_prefix_dir}"])
-            call(["cmake", "--build", sdl_build_dir, "-j", str(NPROC)])
-            call(["cmake", "--install", sdl_build_dir])
-
     def package(self):
-        appdir = cache_dir + "/" + self.get_artifact_name(extension=".AppDir")
+        if self.make_appimage:
+            appdir = cache_dir + "/" + self.get_artifact_name(extension=".AppDir")
+        else:
+            appdir = self.get_artifact_path()
         assert appdir.endswith(".AppDir")
         rmtree_if_exists(appdir)
 
         # Prepare AppDir contents with linuxdeploy
-        linuxdeploy_path = get_package(f"https://github.com/linuxdeploy/linuxdeploy/releases/download/{linuxdeploy_ver}/linuxdeploy-{MACHINE}.AppImage", executable=True)
-        call([
-            linuxdeploy_path,
+        linuxdeploy_args = [
             f"--appdir={appdir}",
             f"--executable={self.dir_name}/{game_name}",
             "--custom-apprun=packaging/AppRun",
             f"--desktop-file=packaging/{game_package}.desktop",
             f"--icon-file=packaging/{game_package}.png",
-            f"--library={libs_dir}/SDL3-{sdl_ver}/install/lib/libSDL3.so",
             "--exclude-library=libX*",
-        ])
+        ]
+
+        if not self.use_system_sdl:
+            sdl_libraries = sorted(glob.glob(f"{self.dir_name}/extern/SDL3/libSDL3.so*"))
+            if not sdl_libraries:
+                die(f"No source-built SDL3 library found in {self.dir_name}/extern/SDL3")
+            linuxdeploy_args.append(f"--library={os.path.realpath(sdl_libraries[0])}")
+
+        linuxdeploy_path = get_package(f"https://github.com/linuxdeploy/linuxdeploy/releases/download/{linuxdeploy_ver}/linuxdeploy-{MACHINE}.AppImage", executable=True)
+        call([linuxdeploy_path] + linuxdeploy_args)
 
         # Fill in appdir with additional assets
         os.makedirs(f"{appdir}/usr/share/metainfo", exist_ok=True)
         shutil.copy(f"packaging/{game_package}.appdata.xml", f"{appdir}/usr/share/metainfo")
         shutil.copytree("Data", f"{appdir}/Data")
         self.copy_documentation(appdir, everything=False)
+
+        if not self.make_appimage:
+            return
 
         # Create AppImage with appimagetool
         rm_if_exists(self.get_artifact_path())
@@ -440,10 +462,7 @@ if __name__ == "__main__":
         project = MacProject(build_dir)
 
     elif SYSTEM == "Linux":
-        custom_sdl_path = ""
-        if not args.system_sdl:
-            custom_sdl_path = f"{libs_dir}/SDL3-{sdl_ver}/install"
-        project = LinuxProject(build_dir, "RelWithDebInfo", custom_sdl_path)
+        project = LinuxProject(build_dir, "RelWithDebInfo", args.system_sdl, not args.no_appimage, args.gles3)
     else:
         die(f"Unsupported system for configure step: {SYSTEM}")
 
@@ -477,8 +496,11 @@ if __name__ == "__main__":
     if args.dependencies:
         fatlog("Setting up dependencies")
 
-        # Check that our submodules are here
-        if not os.path.exists("extern/Pomme/CMakeLists.txt"):
+        # Check that our source dependencies are present before CMake emits a less helpful error.
+        required_submodules = ["extern/Pomme/CMakeLists.txt"]
+        if not project.use_system_sdl:
+            required_submodules.append("extern/SDL3/CMakeLists.txt")
+        if not all(os.path.exists(path) for path in required_submodules):
             die("Submodules appear to be missing.\n"
                 + "Did you clone the submodules recursively? Try this:    git submodule update --init --recursive")
 
