@@ -638,6 +638,22 @@ static void TestSameFrameTapContextSwitchAndPruning(void)
 		CHECK(!state.fingers[i].active);
 	CHECK(state.visible);
 
+	// A tap on the pause menu in its very first frame counts: the touch arrives
+	// with the menu layout before any menu evaluation has run, while the
+	// gameplay Pause finger is still held.
+	Reveal(&state, &cfg, &game);
+	CHECK(Down(&state, &cfg, &game, 77, pause->cx, pause->cy));
+	TouchControls_Evaluate(&state, &cfg, &game);
+	CHECK(state.output.pause);
+	const TouchButtonSpec *confirm = FindButton(&menu, kTouchControl_MenuConfirm);
+	CHECK(confirm != NULL);
+	CHECK(Down(&state, &cfg, &menu, 78, confirm->cx, confirm->cy));
+	Up(&state, 78);
+	TouchControls_Evaluate(&state, &cfg, &menu);
+	CHECK(state.output.uiConfirm);
+	CHECK(!state.output.pause);
+	Up(&state, 77);
+
 	// The first touch after returning to gameplay (say, right after Resume) keeps
 	// working: the menu's leftover finger is dropped, not the new one.
 	Reveal(&state, &cfg, &game);

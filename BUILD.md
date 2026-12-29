@@ -10,7 +10,7 @@ cd OttoMatic
 python3 build.py
 ```
 
-With no step flags, `build.py` runs the complete pipeline, including packaging. To stop after compiling the executable, run:
+With no step flags, `build.py` runs the complete pipeline, including packaging. On Windows it uses the newest Visual Studio that CMake finds; pass `-G "Visual Studio 18 2026"` or `-G "Visual Studio 17 2022"` to choose one. To stop after compiling the executable, run:
 
 ```
 python3 build.py --dependencies --configure --build
