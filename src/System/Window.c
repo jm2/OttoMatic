@@ -322,6 +322,12 @@ void MoveToPreferredDisplay(void)
 
 void SetFullscreenMode(bool enforceDisplayPref)
 {
+#if defined(__IOS__) || defined(__ANDROID__) || defined(__TVOS__)
+	// Mobile is always fullscreen
+	(void) enforceDisplayPref;
+	SDL_SetWindowFullscreen(gSDLWindow, true);
+	SDL_HideCursor();
+#else
 	if (!gGamePrefs.fullscreen)
 	{
 		SDL_SetWindowFullscreen(gSDLWindow, 0);
@@ -352,7 +358,8 @@ void SetFullscreenMode(bool enforceDisplayPref)
 		SDL_SetWindowFullscreen(gSDLWindow, true);
 		SDL_SyncWindow(gSDLWindow);
 	}
+#endif
 
-	SDL_GL_SetSwapInterval(gGamePrefs.vsync);
+	OGL_SetSwapInterval(gGamePrefs.vsync);
 	EatMouseEvents();
 }

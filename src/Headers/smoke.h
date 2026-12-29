@@ -34,6 +34,8 @@ typedef struct
 	int			levelNum;				// valid when target == kSmokeTarget_Level
 	int			frames;					// frames to render before quitting
 	const char*	dumpPath;				// optional PPM path for the last frame
+	int			windowWidth;			// optional window size (0 = default 640x480)
+	int			windowHeight;
 	int			framesDrawn;			// frames rendered so far
 	bool		dumpFailed;
 } SmokeOptions;

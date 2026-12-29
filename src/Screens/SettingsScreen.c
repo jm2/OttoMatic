@@ -100,7 +100,7 @@ static void cb_ChangeAnaglyphMode(void)
 		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 		glClearColor(0,0,0,1);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-		SDL_GL_SwapWindow(gSDLWindow);
+		OGL_SwapWindow();
 	}
 }
 

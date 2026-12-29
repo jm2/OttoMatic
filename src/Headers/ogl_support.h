@@ -245,6 +245,11 @@ extern	Byte					gAnaglyphPass;
 
 void OGL_Boot(void);
 void OGL_Shutdown(void);
+void OGL_SwapWindow(void);
+void OGL_SetSwapInterval(int interval);
+bool OGL_IsRenderingSuspended(void);
+void OGL_OnAppWillEnterBackground(void);
+void OGL_OnAppDidEnterForeground(void);
 void OGL_NewViewDef(OGLSetupInputType *viewDef);
 void OGL_SetupWindow(OGLSetupInputType *viewDef);
 void OGL_DisposeWindowSetup(void);

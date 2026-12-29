@@ -12,6 +12,9 @@
 
 #include "game.h"
 #include "smoke.h"
+#if defined(OTTO_IOS_ANGLE)
+#include "ogl_context_ios_angle.h"
+#endif
 
 /****************************/
 /*    PROTOTYPES            */
@@ -49,6 +52,7 @@ uint8_t					gAnaglyphGreyTable[255];
 
 
 SDL_GLContext	gAGLContext = nil;
+static bool		gDrawContextExists = false;		// true while a GL/EGL context exists
 
 
 OGLMatrix4x4	gViewToFrustumMatrix,gWorldToViewMatrix,gWorldToFrustumMatrix;
@@ -122,6 +126,71 @@ void OGL_Boot(void)
 void OGL_Shutdown(void)
 {
 	OGL_DisposeDrawContext();
+}
+
+
+/******************** OGL CONTEXT HELPERS *****************/
+//
+// iOS renders through ANGLE's EGL context on a CAMetalLayer; every other
+// platform uses SDL's GL context. These keep the rest of the game agnostic.
+//
+
+static bool OGL_MakeContextCurrent(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	return OGL_Context_ANGLE_MakeCurrent();
+#else
+	return SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);
+#endif
+}
+
+void OGL_SwapWindow(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	OGL_Context_ANGLE_SwapWindow();
+#else
+	SDL_GL_SwapWindow(gSDLWindow);
+#endif
+}
+
+void OGL_SetSwapInterval(int interval)
+{
+#if defined(__IOS__) || defined(__TVOS__) || defined(__ANDROID__)
+	interval = 1;		// mobile always paces to the display (no tearing, less battery)
+#endif
+
+#if defined(OTTO_IOS_ANGLE)
+	OGL_Context_ANGLE_SetSwapInterval(interval);
+#else
+	SDL_GL_SetSwapInterval(interval);
+#endif
+}
+
+bool OGL_IsRenderingSuspended(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	return OGL_Context_ANGLE_IsBackgrounded();
+#else
+	return false;
+#endif
+}
+
+void OGL_OnAppWillEnterBackground(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	OGL_Context_ANGLE_WillEnterBackground();
+#else
+	// Flush queued GL work before the OS suspends GPU access.
+	if (gDrawContextExists && OGL_MakeContextCurrent())
+		glFinish();
+#endif
+}
+
+void OGL_OnAppDidEnterForeground(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	OGL_Context_ANGLE_DidEnterForeground();
+#endif
 }
 
 
@@ -204,7 +273,7 @@ void OGL_SetupWindow(OGLSetupInputType *setupDefPtr)
 	OGL_CreateLights(&setupDefPtr->lights);
 	OGL_CheckError();
 
-	SDL_GL_SetSwapInterval((signed char) gGamePrefs.vsync);
+	OGL_SetSwapInterval((signed char) gGamePrefs.vsync);
 
 
 
@@ -255,18 +324,27 @@ void OGL_DisposeWindowSetup(void)
 
 static void OGL_CreateDrawContext(void)
 {
-	GAME_ASSERT_MESSAGE(!gAGLContext, "GL context already exists");
+	GAME_ASSERT_MESSAGE(!gDrawContextExists, "GL context already exists");
 	GAME_ASSERT_MESSAGE(gSDLWindow, "Window must be created before the DC!");
 
+#if defined(OTTO_IOS_ANGLE)
+			/* CREATE ANGLE (METAL) CONTEXT */
+
+	if (!OGL_Context_ANGLE_Create(gSDLWindow, &gCurrentAntialiasingLevel))
+		DoFatalAlert("Failed to initialize ANGLE (Metal) OpenGL ES 3.0 context.");
+	gGamePrefs.antialiasingLevel = gCurrentAntialiasingLevel;
+#else
 			/* CREATE AGL CONTEXT & ATTACH TO WINDOW */
 
 	gAGLContext = SDL_GL_CreateContext(gSDLWindow);
 	GAME_ASSERT_MESSAGE(gAGLContext, SDL_GetError());
 	GAME_ASSERT(glGetError() == GL_NO_ERROR);
+#endif
+	gDrawContextExists = true;
 
 			/* ACTIVATE CONTEXT */
 
-	bool didMakeCurrent = SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);
+	bool didMakeCurrent = OGL_MakeContextCurrent();
 	GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
 
 
@@ -280,6 +358,11 @@ static void OGL_CreateDrawContext(void)
 	{
 		DoFatalAlert("Couldn't initialize the renderer. Otto Matic requires %s.", OGLC_GetProfileName());
 	}
+
+	SDL_Log("OGL: Context ready: %s | %s | %s",
+			(const char*) glGetString(GL_VENDOR),
+			(const char*) glGetString(GL_RENDERER),
+			(const char*) glGetString(GL_VERSION));
 
 
 			/* SEE IF SUPPORT 1024x1024 TEXTURES */
@@ -299,15 +382,23 @@ static void OGL_CreateDrawContext(void)
 
 static void OGL_DisposeDrawContext(void)
 {
-	if (!gAGLContext)
+	if (!gDrawContextExists)
 	{
 		return;
 	}
 
-	OGLC_Shutdown();							// release shaders & buffers while the context is current
+#if defined(OTTO_IOS_ANGLE)
+	if (OGL_Context_ANGLE_MakeCurrent())
+		OGLC_Shutdown();						// release shaders & buffers while the context is current
+	OGL_Context_ANGLE_Destroy();
+#else
+	if (SDL_GL_MakeCurrent(gSDLWindow, gAGLContext))
+		OGLC_Shutdown();						// release shaders & buffers while the context is current
 	SDL_GL_MakeCurrent(gSDLWindow, NULL);		// make context not current
 	SDL_GL_DestroyContext(gAGLContext);			// nuke context
+#endif
 	gAGLContext = nil;
+	gDrawContextExists = false;
 }
 
 
@@ -371,7 +462,7 @@ static void OGL_InitDrawContext(OGLViewDefType* viewDefPtr)
 	glClearColor(0,0,0, 1.0);
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glClear(GL_COLOR_BUFFER_BIT);
-	SDL_GL_SwapWindow(gSDLWindow);
+	OGL_SwapWindow();
 	glClear(GL_COLOR_BUFFER_BIT);
 	glClearColor(viewDefPtr->clearColor.r, viewDefPtr->clearColor.g, viewDefPtr->clearColor.b, 1.0);
 
@@ -507,7 +598,13 @@ void OGL_DrawScene(void (*drawRoutine)(void))
 	GAME_ASSERT(gGameViewInfoPtr);						// make sure it's legit
 	GAME_ASSERT(gGameViewInfoPtr->isActive);
 
-	bool didMakeCurrent = SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);		// make context active
+	if (OGL_IsRenderingSuspended())						// iOS: no GPU work while backgrounded
+	{
+		SDL_Delay(16);
+		return;
+	}
+
+	bool didMakeCurrent = OGL_MakeContextCurrent();		// make context active
 	GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
 
 
@@ -515,7 +612,7 @@ void OGL_DrawScene(void (*drawRoutine)(void))
 	{
 		glClearColor(0, 0, 0, 1);
 		glClear(GL_COLOR_BUFFER_BIT);
-		SDL_GL_SwapWindow(gSDLWindow);					// end render loop
+		OGL_SwapWindow();								// end render loop
 		return;
 	}
 
@@ -752,7 +849,7 @@ do_anaglyph:
 
 	bool smokeDone = Smoke_OnFrameRendered(gGameWindowWidth, gGameWindowHeight);
 
-	SDL_GL_SwapWindow(gSDLWindow);					// end render loop
+	OGL_SwapWindow();								// end render loop
 
 
 	if (gGamePrefs.anaglyphMode != ANAGLYPH_OFF)

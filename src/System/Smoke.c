@@ -65,6 +65,20 @@ bool Smoke_ParseCommandLine(int argc, char** argv, char* errorMessage, int error
 			sawFrames = true;
 			i++;
 		}
+		else if (0 == SDL_strcmp(arg, "--smoke-size"))
+		{
+			int w = 0, h = 0;
+			char trailing = 0;
+			if (!next || 2 != SDL_sscanf(next, "%dx%d%c", &w, &h, &trailing)
+				|| w < 64 || h < 64 || w > 8192 || h > 8192)
+			{
+				SDL_snprintf(errorMessage, errorMessageSize, "--smoke-size expects WIDTHxHEIGHT, e.g. 1280x720");
+				return false;
+			}
+			gSmoke.windowWidth = w;
+			gSmoke.windowHeight = h;
+			i++;
+		}
 		else if (0 == SDL_strcmp(arg, "--smoke-dump"))
 		{
 			if (!next || !*next)
@@ -77,9 +91,9 @@ bool Smoke_ParseCommandLine(int argc, char** argv, char* errorMessage, int error
 		}
 	}
 
-	if (gSmoke.target == kSmokeTarget_None && (sawFrames || gSmoke.dumpPath))
+	if (gSmoke.target == kSmokeTarget_None && (sawFrames || gSmoke.dumpPath || gSmoke.windowWidth))
 	{
-		SDL_snprintf(errorMessage, errorMessageSize, "--smoke-frames and --smoke-dump require --smoke-level or --smoke-menu");
+		SDL_snprintf(errorMessage, errorMessageSize, "--smoke-frames, --smoke-size and --smoke-dump require --smoke-level or --smoke-menu");
 		return false;
 	}
 

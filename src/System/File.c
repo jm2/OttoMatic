@@ -7,6 +7,9 @@
 
 
 #include "game.h"
+#if OTTO_USE_TVOS_STORAGE
+#include "tvos_storage.h"
+#endif
 #include <time.h>
 
 
@@ -461,6 +464,28 @@ PrefsType	prefBuffer;
 
 	CheckPreferencesFolder();
 
+#if OTTO_USE_TVOS_STORAGE
+	switch (TVOS_LoadUserData(PREFS_FILE_NAME, header, PREFS_HEADER_LENGTH, &prefBuffer, sizeof(prefBuffer)))
+	{
+		case kTVOSStorage_OK:
+			if (0 == strncmp(header, PREFS_HEADER_STRING, PREFS_HEADER_LENGTH))
+			{
+				gGamePrefs = prefBuffer;
+				return noErr;
+			}
+			InitDefaultPrefs();
+			return badFileFormat;
+
+		case kTVOSStorage_NotFound:
+			InitDefaultPrefs();
+			return fnfErr;
+
+		default:
+			InitDefaultPrefs();
+			return badFileFormat;
+	}
+#endif
+
 				/*************/
 				/* READ FILE */
 				/*************/
@@ -530,6 +555,12 @@ short				refNum;
 long				count;
 
 	CheckPreferencesFolder();
+
+#if OTTO_USE_TVOS_STORAGE
+	if (kTVOSStorage_OK != TVOS_SaveUserData(PREFS_FILE_NAME, PREFS_HEADER_STRING, PREFS_HEADER_LENGTH, &gGamePrefs, sizeof(gGamePrefs)))
+		SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Couldn't save prefs");
+	return;
+#endif
 
 				/* CREATE BLANK FILE */
 
@@ -1614,6 +1645,15 @@ Str255			saveFilePath;
 
 	SDL_snprintf(saveFilePath, sizeof(saveFilePath), SAVE_PATH_FORMAT, saveSlot);
 
+#if OTTO_USE_TVOS_STORAGE
+	if (kTVOSStorage_OK != TVOS_SaveUserData(saveFilePath, NULL, 0, &saveData, sizeof(saveData)))
+	{
+		DoAlert("Couldn't write saved game file.");
+		return false;
+	}
+	return true;
+#endif
+
 	FSMakeFSSpec(gPrefsFolderVRefNum, gPrefsFolderDirID, saveFilePath, &spec);
 
 	err = FSpCreate(&spec, 'Otto', 'OSav', 0);
@@ -1658,6 +1698,15 @@ Str255			saveFilePath;
 
 	SDL_snprintf(saveFilePath, sizeof(saveFilePath), SAVE_PATH_FORMAT, saveSlot);
 
+#if OTTO_USE_TVOS_STORAGE
+	(void) spec;
+	(void) err;
+	(void) refNum;
+	if (kTVOSStorage_OK != TVOS_LoadUserData(saveFilePath, NULL, 0, saveData, sizeof(*saveData)))
+	{
+		return false;
+	}
+#else
 	FSMakeFSSpec(gPrefsFolderVRefNum, gPrefsFolderDirID, saveFilePath, &spec);
 	err = FSpOpenDF(&spec, fsRdPerm, &refNum);
 
@@ -1674,6 +1723,7 @@ Str255			saveFilePath;
 	{
 		return false;
 	}
+#endif
 
 	saveData->score		= SwizzleULong(&saveData->score);
 	saveData->realLevel	= SwizzleShort(&saveData->realLevel);
