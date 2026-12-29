@@ -9,7 +9,7 @@ name: Make Release Builds
 # macOS releases are Developer ID signed and notarized when all six Apple secrets are
 # set, and fall back to an ad-hoc signed, un-notarized disk image when none are; a
 # partial Apple secret set fails the release instead of silently downgrading.
-# See docs/CI-SECRETS.md.
+# See "CI release signing secrets" in BUILD.md.
 on:
   push:
     tags: ['v[0-9]*.[0-9]*.[0-9]*']

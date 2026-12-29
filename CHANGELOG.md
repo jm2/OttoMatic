@@ -8,8 +8,8 @@ New platforms:
 
 Under the hood:
 - Ported to SDL 3
-- Renders through OpenGL 3.3 Core or OpenGL ES 3.0 (ANGLE on Metal on iOS)
-- **NOTE:** The Mac version now requires macOS 10.13.
+- Renders with OpenGL 3.3 Core (4.1 on macOS) or OpenGL ES 3.0 (ANGLE on Metal on iOS)
+- **NOTE:** The Mac version now requires macOS 12 (Monterey) or later.
 
 ## **4.0.1** (Jan 2023)
 
