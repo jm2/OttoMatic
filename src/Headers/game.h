@@ -23,8 +23,7 @@ extern "C"
 		/* HEADERS */
 
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_opengl.h>
-#include <SDL3/SDL_opengl_glext.h>
+#include "ogl_gl.h"
 
 #include "Pomme.h"
 
@@ -70,7 +69,6 @@ extern "C"
 #include "objects.h"
 #include "lzss.h"
 #include "3dmath.h"
-#include "ogl_functions.h"
 #include "localization.h"
 #include "textmesh.h"
 #include "tga.h"
