@@ -29,7 +29,9 @@ validate_asset_names("${ASSETS_DIR}/Data")
 # Gradle leaves out files that match AGP's default ignoreAssetsPattern
 # ("!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~"),
 # so the manifest and content identity must too, or first launch would try to
-# extract a file that isn't in the APK.
+# extract a file that isn't in the APK. Names are compared case-insensitively, as
+# AAPT does: leaving out a file that is packaged is harmless, listing one that
+# isn't breaks first launch.
 function(asset_is_packaged asset out_var)
     string(REPLACE "/" ";" components "${asset}")
     list(LENGTH components count)
@@ -39,7 +41,7 @@ function(asset_is_packaged asset out_var)
         string(TOLOWER "${name}" lower)
         if(name MATCHES "^\\."
                 OR lower STREQUAL "thumbs.db" OR lower STREQUAL "picasa.ini"
-                OR name STREQUAL "CVS" OR lower MATCHES "\\.scc$" OR name MATCHES "~$"
+                OR lower STREQUAL "cvs" OR lower MATCHES "\\.scc$" OR name MATCHES "~$"
                 OR (index LESS last AND name MATCHES "^_"))
             set(${out_var} FALSE PARENT_SCOPE)
             return()
