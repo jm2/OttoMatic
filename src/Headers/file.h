@@ -75,6 +75,11 @@ typedef struct
 	uint8_t	anaglyphCalibrationBlue;
 	Boolean doAnaglyphChannelBalancing;
 	KeyBinding	remappableKeys[NUM_REMAPPABLE_NEEDS];
+	Byte	touchOverlayMode;			// TouchOverlayMode
+	Byte	touchMoveLayout;			// TouchMoveLayout
+	Byte	touchOpacity;				// TouchOpacityLevel
+	Byte	touchScale;					// TouchScaleLevel
+	Boolean	touchCameraSwipe;
 }PrefsType;
 
 enum

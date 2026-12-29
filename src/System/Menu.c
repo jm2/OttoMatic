@@ -89,6 +89,7 @@ static ObjNode*				gMenuObjects[MAX_MENU_ROWS][MAX_MENU_COLS];
 
 static bool					gMouseHoverValidRow = false;
 static int					gMouseHoverColumn = -1;
+static bool					gTouchActivate = false;		// a direct tap picked a row this frame
 static SDL_Cursor*			gHandCursor = NULL;
 static SDL_Cursor*			gStandardCursor = NULL;
 
@@ -392,26 +393,10 @@ static void NavigateSettingEntriesVertically(int delta)
 	gMouseHoverValidRow = false;
 }
 
-static void NavigateSettingEntriesMouseHover(void)
+// Returns the selectable row under (mx, my) in centered logical coordinates, or -1.
+static int HitTestMenuRow(float mx, float my, int* outColumn)
 {
-	if (!gMouseMotionNow)
-		return;
-
-	float mxRaw, myRaw;
-	SDL_GetMouseState(&mxRaw, &myRaw);
-
-	// On macOS, the mouse position is relative to the window's "point size" on Retina screens.
-	int windowW = 1;
-	int windowH = 1;
-	SDL_GetWindowSize(gSDLWindow, &windowW, &windowH);
-	float dpiScaleX = (float) gGameWindowWidth / (float) windowW;		// gGameWindowWidth is in actual pixels
-	float dpiScaleY = (float) gGameWindowHeight / (float) windowH;		// gGameWindowHeight is in actual pixels
-
-	float mx = (mxRaw*dpiScaleX - gGameWindowWidth*0.5f) * g2DLogicalWidth / gGameWindowWidth;
-	float my = (myRaw*dpiScaleY - gGameWindowHeight*0.5f) * g2DLogicalHeight / gGameWindowHeight;
-
-	gMouseHoverValidRow = false;
-	gMouseHoverColumn = -1;
+	*outColumn = -1;
 
 	for (int row = 0; row < gNumMenuEntries; row++)
 	{
@@ -421,6 +406,7 @@ static void NavigateSettingEntriesMouseHover(void)
 		OGLRect fullExtents;
 		fullExtents.top		= fullExtents.left	= 100000;
 		fullExtents.bottom	= fullExtents.right	= -100000;
+		int column = -1;
 
 		for (int col = 0; col < MAX_MENU_COLS; col++)
 		{
@@ -439,7 +425,7 @@ static void NavigateSettingEntriesMouseHover(void)
 				&& mx >= extents.left - 10
 				&& mx <= extents.right + 10)
 			{
-				gMouseHoverColumn = col;
+				column = col;
 			}
 		}
 
@@ -448,32 +434,93 @@ static void NavigateSettingEntriesMouseHover(void)
 			mx >= fullExtents.left - 10 &&
 			mx <= fullExtents.right + 10)
 		{
-			gMouseHoverValidRow = true;
-
-			if (SDL_GetCursor() != gHandCursor)
-			{
-				SDL_SetCursor(gHandCursor);
-			}
-
-			if (gMenuRow != row)
-			{
-				gMenuRow = row;
-//				PlayEffect(kSfxNavigate);
-			}
-
-			return;
+			*outColumn = column;
+			return row;
 		}
 	}
 
-	GAME_ASSERT(!gMouseHoverValidRow);		// if we got here, we're not hovering over anything
+	return -1;
+}
+
+static void NavigateSettingEntriesTouchTap(void)
+{
+	gTouchActivate = false;
+
+	float tx, ty;
+	if (!ConsumeTouchMenuTap(&tx, &ty))
+		return;
+
+	int column = -1;
+	int row = HitTestMenuRow(tx, ty, &column);
+	if (row < 0)
+		return;
+
+	// A tap both selects and activates the row, like a mouse click.
+	gMenuRow = row;
+	gMouseHoverValidRow = true;
+	gMouseHoverColumn = column;
+	gTouchActivate = true;
+}
+
+static void NavigateSettingEntriesMouseHover(void)
+{
+	if (!gMouseMotionNow)
+		return;
+
+	float mxRaw, myRaw;
+	SDL_GetMouseState(&mxRaw, &myRaw);
+
+	// On macOS, the mouse position is relative to the window's "point size" on Retina screens.
+	int windowW = 1;
+	int windowH = 1;
+	SDL_GetWindowSize(gSDLWindow, &windowW, &windowH);
+	float dpiScaleX = (float) gGameWindowWidth / (float) windowW;		// gGameWindowWidth is in actual pixels
+	float dpiScaleY = (float) gGameWindowHeight / (float) windowH;		// gGameWindowHeight is in actual pixels
+
+	float mx = (mxRaw*dpiScaleX - gGameWindowWidth*0.5f) * g2DLogicalWidth / gGameWindowWidth;
+	float my = (myRaw*dpiScaleY - gGameWindowHeight*0.5f) * g2DLogicalHeight / gGameWindowHeight;
+
+	int column = -1;
+	int row = HitTestMenuRow(mx, my, &column);
+
+	gMouseHoverValidRow = row >= 0;
+	gMouseHoverColumn = column;
+
+	if (row >= 0)
+	{
+		if (SDL_GetCursor() != gHandCursor)
+		{
+			SDL_SetCursor(gHandCursor);
+		}
+
+		if (gMenuRow != row)
+		{
+			gMenuRow = row;
+//			PlayEffect(kSfxNavigate);
+		}
+
+		return;
+	}
 
 	if (SDL_GetCursor() != gStandardCursor)
 		SDL_SetCursor(gStandardCursor);
 }
 
+// Left click on the hovered row, or a direct touch tap on a row.
+static bool FlushPrimaryClick(void)
+{
+	if (gTouchActivate)
+	{
+		gTouchActivate = false;
+		return true;
+	}
+
+	return gMouseHoverValidRow && FlushMouseButtonPress(SDL_BUTTON_LEFT);
+}
+
 static void NavigateAction(const MenuItem* entry)
 {
-	if (GetNewNeedState(kNeed_UIConfirm) || (gMouseHoverValidRow && FlushMouseButtonPress(SDL_BUTTON_LEFT)))
+	if (GetNewNeedState(kNeed_UIConfirm) || FlushPrimaryClick())
 	{
 		if (entry->action.callback != MenuCallback_Back)
 			PlayEffect(kSfxCycle);
@@ -487,7 +534,7 @@ static void NavigateAction(const MenuItem* entry)
 
 static void NavigatePick(const MenuItem* entry)
 {
-	if (GetNewNeedState(kNeed_UIConfirm) || (gMouseHoverValidRow && FlushMouseButtonPress(SDL_BUTTON_LEFT)))
+	if (GetNewNeedState(kNeed_UIConfirm) || FlushPrimaryClick())
 	{
 		gMenuPick = entry->pick;
 
@@ -497,7 +544,7 @@ static void NavigatePick(const MenuItem* entry)
 
 static void NavigateSubmenuButton(const MenuItem* entry)
 {
-	if (GetNewNeedState(kNeed_UIConfirm) || (gMouseHoverValidRow && FlushMouseButtonPress(SDL_BUTTON_LEFT)))
+	if (GetNewNeedState(kNeed_UIConfirm) || FlushPrimaryClick())
 	{
 		if (gMenuStyle->playMenuChangeSounds)
 			PlayEffect(kSfxMenuChange);
@@ -521,7 +568,7 @@ static void NavigateCycler(const MenuItem* entry)
 	else if (GetNewNeedState(kNeed_UIRight)
 		|| GetNewNeedState(kNeed_UINext)
 		|| GetNewNeedState(kNeed_UIConfirm)
-		|| (gMouseHoverValidRow && FlushMouseButtonPress(SDL_BUTTON_LEFT)))
+		|| FlushPrimaryClick())
 	{
 		delta = 1;
 	}
@@ -582,7 +629,7 @@ static void NavigateKeyBinding(const MenuItem* entry)
 	}
 
 	if (GetNewKeyState(SDL_SCANCODE_RETURN)
-		|| (gMouseHoverValidRow && FlushMouseButtonPress(SDL_BUTTON_LEFT)))
+		|| FlushPrimaryClick())
 	{
 		gMenuState = kMenuStateAwaitingKeyPress;
 		MakeTextAtRowCol(Localize(STR_PRESS), gMenuRow, gKeyColumn+1);
@@ -626,7 +673,7 @@ static void NavigatePadBinding(const MenuItem* entry)
 	}
 
 	if (GetNewNeedState(kNeed_UIConfirm)
-		|| (gMouseHoverValidRow && FlushMouseButtonPress(SDL_BUTTON_LEFT)))
+		|| FlushPrimaryClick())
 	{
 		while (GetNeedState(kNeed_UIConfirm))
 		{
@@ -657,7 +704,7 @@ static void NavigateMouseBinding(const MenuItem* entry)
 	}
 
 	if (GetNewNeedState(kNeed_UIConfirm)
-		|| (gMouseHoverValidRow && FlushMouseButtonPress(SDL_BUTTON_LEFT)))
+		|| FlushPrimaryClick())
 	{
 		while (GetNeedState(kNeed_UIConfirm))
 		{
@@ -685,6 +732,7 @@ static void NavigateMenu(void)
 		NavigateSettingEntriesVertically(1);
 
 	NavigateSettingEntriesMouseHover();
+	NavigateSettingEntriesTouchTap();
 
 	const MenuItem* entry = &gMenu[gMenuRow];
 
@@ -1238,6 +1286,11 @@ void LayoutCurrentMenuAgain(void)
 {
 	GAME_ASSERT(gMenu);
 	LayOutMenu(gMenu);
+}
+
+bool IsMenuActive(void)
+{
+	return gMenuState != kMenuStateOff;
 }
 
 int StartMenu(

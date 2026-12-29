@@ -141,6 +141,11 @@ void InitDefaultPrefs(void)
 	gGamePrefs.anaglyphCalibrationBlue		= DEFAULT_ANAGLYPH_B;
 	gGamePrefs.doAnaglyphChannelBalancing	= true;
 	gGamePrefs.gamepadRumble				= true;
+	gGamePrefs.touchOverlayMode				= kTouchOverlayMode_Auto;
+	gGamePrefs.touchMoveLayout				= kTouchMoveLayout_FixedStick;
+	gGamePrefs.touchOpacity					= kTouchOpacity_Medium;
+	gGamePrefs.touchScale					= TouchControls_GetDefaultScale();
+	gGamePrefs.touchCameraSwipe				= true;
 
 	for (int i = 0; i < NUM_REMAPPABLE_NEEDS; i++)
 	{
@@ -291,7 +296,7 @@ static void PlayArea(void)
 
 			/* SEE IF PAUSED */
 
-		if (GetNewNeedState(kNeed_UIPause) || IsCmdQPressed())
+		if (GetNewNeedState(kNeed_UIPause) || IsCmdQPressed() || ConsumePendingBackgroundPause())
 		{
 			CaptureMouse(false);
 			DoPaused();

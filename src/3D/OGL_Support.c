@@ -14,6 +14,7 @@
 #include "smoke.h"
 #if defined(OTTO_IOS_ANGLE)
 #include "ogl_context_ios_angle.h"
+extern int gCurrentAntialiasingLevel;				// Boot.cpp
 #endif
 
 /****************************/
@@ -179,6 +180,9 @@ void OGL_OnAppWillEnterBackground(void)
 {
 #if defined(OTTO_IOS_ANGLE)
 	OGL_Context_ANGLE_WillEnterBackground();
+#elif defined(__ANDROID__)
+	// Lifecycle events arrive on Android's UI thread, which doesn't own the GL
+	// context. SDL parks the game thread on its own while the app is paused.
 #else
 	// Flush queued GL work before the OS suspends GPU access.
 	if (gDrawContextExists && OGL_MakeContextCurrent())
@@ -730,6 +734,17 @@ do_anaglyph:
 		gAnaglyphPass++;
 		if (gAnaglyphPass == 1)
 			goto do_anaglyph;
+	}
+
+
+		/*************************/
+		/* TOUCH CONTROL OVERLAY */
+		/*************************/
+
+	if (IsTouchControlsVisible())
+	{
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);	// draw over both anaglyph passes in full color
+		DrawTouchControls();
 	}
 
 

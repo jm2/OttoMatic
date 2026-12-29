@@ -12,10 +12,12 @@
 /*                       CALLBACKS                             */
 /***************************************************************/
 
+#if !(defined(__IOS__) || defined(__TVOS__) || defined(__ANDROID__))
 static void cb_Fullscreen(void)
 {
 	SetFullscreenMode(true);
 }
+#endif
 
 static void cb_SetLanguage(void)
 {
@@ -55,6 +57,7 @@ static void cb_ResetPadBindings(void)
 	LayoutCurrentMenuAgain();
 }
 
+#if !defined(__TVOS__)
 static void cb_ResetMouseBindings(void)
 {
 	for (int i = 0; i < NUM_REMAPPABLE_NEEDS; i++)
@@ -66,6 +69,7 @@ static void cb_ResetMouseBindings(void)
 	PlayEffect(EFFECT_FLAREEXPLODE);
 	LayoutCurrentMenuAgain();
 }
+#endif
 
 static const char* GenerateGamepadLabel(void)
 {
@@ -75,6 +79,7 @@ static const char* GenerateGamepadLabel(void)
 		return Localize(STR_NO_GAMEPAD_DETECTED);
 }
 
+#if !(defined(__IOS__) || defined(__TVOS__) || defined(__ANDROID__))
 static uint8_t GenerateNumDisplays(void)
 {
 	int numDisplays = GetNumDisplays();
@@ -86,6 +91,7 @@ static const char* GenerateDisplayName(char* buf, int bufSize, Byte value)
 	SDL_snprintf(buf, bufSize, "%s %d", Localize(STR_DISPLAY), 1 + (int)value);
 	return buf;
 }
+#endif
 
 static const char* GenerateCurrentLanguageName(char* buf, int bufSize, Byte value)
 {
@@ -199,6 +205,7 @@ static const MenuItem gGamepadMenu[] =
 	{ .type = kMenuItem_END_SENTINEL }
 };
 
+#if !defined(__TVOS__)
 static const MenuItem gMouseMenu[] =
 {
 	{.type = kMenuItem_Title, .text = STR_CONFIGURE_MOUSE},
@@ -262,6 +269,83 @@ static const MenuItem gMouseMenu[] =
 
 	{ .type = kMenuItem_END_SENTINEL }
 };
+#endif
+
+#if !defined(__TVOS__)
+static const MenuItem gTouchMenu[] =
+{
+	{.type = kMenuItem_Title, .text = STR_TOUCH_CONTROLS},
+	{.type = kMenuItem_Subtitle, .text = STR_TOUCH_CONTROLS_HELP},
+	{.type = kMenuItem_Spacer},
+
+	{
+		// Off removes the gameplay overlay only; menus stay touchable so a
+		// touch-only device can always find its way back here.
+		.type = kMenuItem_Cycler,
+		.text = STR_TOUCH_OVERLAY,
+		.cycler =
+		{
+			.valuePtr = &gGamePrefs.touchOverlayMode,
+			.numChoices = NUM_TOUCH_OVERLAY_MODES,
+			.choices = {STR_AUTO, STR_OFF},
+		},
+	},
+
+	{
+		.type = kMenuItem_Cycler,
+		.text = STR_TOUCH_MOVEMENT,
+		.cycler =
+		{
+			.valuePtr = &gGamePrefs.touchMoveLayout,
+			.numChoices = NUM_TOUCH_MOVE_LAYOUTS,
+			.choices = {STR_TOUCH_FIXED_STICK, STR_TOUCH_FLOATING_STICK, STR_TOUCH_ARROWS},
+		},
+	},
+
+	{
+		.type = kMenuItem_Cycler,
+		.text = STR_TOUCH_CAMERA_SWIPE,
+		.cycler =
+		{
+			.valuePtr = &gGamePrefs.touchCameraSwipe,
+			.numChoices = 2,
+			.choices = {STR_OFF, STR_ON},
+		},
+	},
+
+	{
+		.type = kMenuItem_Cycler,
+		.text = STR_TOUCH_OPACITY,
+		.cycler =
+		{
+			.valuePtr = &gGamePrefs.touchOpacity,
+			.numChoices = NUM_TOUCH_OPACITY_LEVELS,
+			.choices = {STR_OPACITY_LOW, STR_OPACITY_MEDIUM, STR_OPACITY_HIGH},
+		},
+	},
+
+	{
+		.type = kMenuItem_Cycler,
+		.text = STR_TOUCH_SIZE,
+		.cycler =
+		{
+			.valuePtr = &gGamePrefs.touchScale,
+			.numChoices = NUM_TOUCH_SCALE_LEVELS,
+			.choices = {STR_SIZE_SMALL, STR_SIZE_MEDIUM, STR_SIZE_LARGE},
+		},
+	},
+
+	{ .type = kMenuItem_Spacer },
+
+	{
+		.type = kMenuItem_Action,
+		.text = STR_BACK,
+		.action = { .callback = MenuCallback_Back },
+	},
+
+	{ .type = kMenuItem_END_SENTINEL }
+};
+#endif
 
 static const MenuItem gSettingsMenu[] =
 {
@@ -275,17 +359,27 @@ static const MenuItem gSettingsMenu[] =
 		.submenu = {.menu = gKeybindingMenu},
 	},
 
+#if !defined(__TVOS__)
 	{
 		.type = kMenuItem_Submenu,
 		.text = STR_CONFIGURE_MOUSE,
 		.submenu = {.menu = gMouseMenu},
 	},
+#endif
 
 	{
 		.type = kMenuItem_Submenu,
 		.text = STR_CONFIGURE_GAMEPAD,
 		.submenu = {.menu = gGamepadMenu},
 	},
+
+#if !defined(__TVOS__)
+	{
+		.type = kMenuItem_Submenu,
+		.text = STR_TOUCH_CONTROLS,
+		.submenu = {.menu = gTouchMenu},
+	},
+#endif
 
 	{ .type = kMenuItem_Spacer },
 
@@ -372,6 +466,7 @@ static const MenuItem gSettingsMenu[] =
 
 	{ .type = kMenuItem_Spacer },
 
+#if !(defined(__IOS__) || defined(__TVOS__) || defined(__ANDROID__))		// always fullscreen and display-paced on mobile
 	{
 		.type = kMenuItem_Cycler,
 		.text = STR_FULLSCREEN,
@@ -407,6 +502,7 @@ static const MenuItem gSettingsMenu[] =
 			.generateChoiceString = GenerateDisplayName,
 		},
 	},
+#endif
 
 	{
 		.type = kMenuItem_Cycler,

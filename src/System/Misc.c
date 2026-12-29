@@ -91,6 +91,7 @@ static Boolean	beenHere = false;
 		DisposeTerrain();								// dispose of any memory allocated by terrain manager
 		DisposeAllBG3DContainers();						// nuke all models
 		DisposeAllSpriteGroups();						// nuke all sprites
+		DisposeSpriteGroup(SPRITE_GROUP_TOUCH);			// ...including the persistent touch overlay
 
 		if (gGameViewInfoPtr)							// see if need to dispose this
 			OGL_DisposeWindowSetup();
