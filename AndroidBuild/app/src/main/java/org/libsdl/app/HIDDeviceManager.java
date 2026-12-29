@@ -349,17 +349,19 @@ public class HIDDeviceManager {
         if (usbDevice == null) {
             return;
         }
-        List<Integer> devices = new ArrayList<Integer>();
-        for (HIDDevice device : mDevicesById.values()) {
-            if (usbDevice.equals(device.getDevice())) {
-                devices.add(device.getId());
+        // Every other mutation of mDevicesById, and the JNI lookups, hold this lock.
+        synchronized (this) {
+            List<Integer> devices = new ArrayList<Integer>();
+            for (HIDDevice device : mDevicesById.values()) {
+                if (usbDevice.equals(device.getDevice())) {
+                    devices.add(device.getId());
+                }
             }
-        }
-        for (int id : devices) {
-            HIDDevice device = mDevicesById.get(id);
-            mDevicesById.remove(id);
-            device.shutdown();
-            HIDDeviceDisconnected(id);
+            for (int id : devices) {
+                HIDDevice device = mDevicesById.remove(id);
+                device.shutdown();
+                HIDDeviceDisconnected(id);
+            }
         }
     }
 

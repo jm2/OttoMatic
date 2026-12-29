@@ -387,8 +387,27 @@ if ($Run) {
         throw "Cannot install missing APK: $ApkPath. Set ANDROID_APK_PATH when using a GRADLE_TASK other than assembleDebug."
     }
 
-    $Devices = adb devices | Select-String -Pattern '\tdevice\s*$'
-    if (-not $Devices) {
+    # Runs an adb command that may fail while a device boots. Windows PowerShell 5.1 turns
+    # a native command's redirected stderr into a terminating error under "Stop", so the
+    # preference is relaxed in this function's scope only.
+    function Invoke-AdbPoll {
+        param([string[]]$AdbArgs)
+        $ErrorActionPreference = "Continue"
+        $Output = & adb @AdbArgs 2>$null
+        [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Text = (($Output | ForEach-Object { [string]$_ }) -join "`n").Trim() }
+    }
+
+    # Serials of the devices adb lists as ready ("device" state). Fails if adb does.
+    function Get-ReadyDeviceSerials {
+        $Output = & adb devices
+        if ($LASTEXITCODE -ne 0) {
+            throw "adb devices failed (exit code $LASTEXITCODE)."
+        }
+        @($Output | ForEach-Object { if ([string]$_ -match '^(\S+)\tdevice\s*$') { $Matches[1] } })
+    }
+
+    $Devices = @(Get-ReadyDeviceSerials)
+    if ($Devices.Count -eq 0) {
         $AvdName = "TestDevice"
         $EmulatorName = if ($HostIsWindows) { "emulator.exe" } else { "emulator" }
         $EmulatorBin = Join-Path $DetectedAndroidHome "emulator/$EmulatorName"
@@ -410,15 +429,27 @@ if ($Run) {
         }
 
         Write-Host "Waiting for device and package manager..."
+        # Address the emulator by serial: if another device connects meanwhile,
+        # adb refuses commands that don't name a target.
         $DeviceReady = $false
+        $EmulatorSerial = $null
         for ($Attempt = 0; $Attempt -lt 180; $Attempt++) {
-            $DeviceState = (& adb get-state 2>$null)
-            $BootComplete = (& adb shell getprop sys.boot_completed 2>$null)
-            if ($DeviceState -eq "device" -and ([string]$BootComplete).Trim() -eq "1") {
-                & adb shell cmd package list packages *> $null
-                if ($LASTEXITCODE -eq 0) {
-                    $DeviceReady = $true
-                    break
+            if (-not $EmulatorSerial) {
+                $Listed = Invoke-AdbPoll @("devices")
+                if ($Listed.Ok) {
+                    $EmulatorSerial = $Listed.Text -split "`n" |
+                        ForEach-Object { if ($_ -match '^(emulator-\d+)\s') { $Matches[1] } } |
+                        Select-Object -First 1
+                }
+            }
+            if ($EmulatorSerial) {
+                $DeviceState = Invoke-AdbPoll @("-s", $EmulatorSerial, "get-state")
+                $BootComplete = Invoke-AdbPoll @("-s", $EmulatorSerial, "shell", "getprop", "sys.boot_completed")
+                if ($DeviceState.Text -eq "device" -and $BootComplete.Text -eq "1") {
+                    if ((Invoke-AdbPoll @("-s", $EmulatorSerial, "shell", "cmd", "package", "list", "packages")).Ok) {
+                        $DeviceReady = $true
+                        break
+                    }
                 }
             }
             Start-Sleep -Seconds 1
@@ -433,13 +464,11 @@ if ($Run) {
     }
 
     Write-Host "=== Installing and launching on all devices ==="
-    $Devices = adb devices | Select-String -Pattern '\tdevice\s*$'
-    foreach ($Device in $Devices) {
-        $Serial = $Device.ToString().Split("`t")[0]
-        if ([string]::IsNullOrWhiteSpace($Serial)) {
-            continue
-        }
-
+    $Devices = @(Get-ReadyDeviceSerials)
+    if ($Devices.Count -eq 0) {
+        throw "No ready Android device to install on."
+    }
+    foreach ($Serial in $Devices) {
         Write-Host "--> Processing device: $Serial"
         & adb -s $Serial install -r $ApkPath
         if ($LASTEXITCODE -ne 0) {

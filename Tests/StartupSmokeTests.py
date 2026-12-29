@@ -5,6 +5,8 @@ layouts at phone and tablet sizes, and the smoke option validation.
 Usage: StartupSmokeTests.py <path to OttoMatic binary>
 """
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
 import subprocess

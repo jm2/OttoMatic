@@ -296,7 +296,10 @@ static void PlayArea(void)
 
 			/* SEE IF PAUSED */
 
-		if (GetNewNeedState(kNeed_UIPause) || IsCmdQPressed() || ConsumePendingBackgroundPause())
+		// Consume a background-pause request even when a manual pause wins this
+		// frame, or it would reopen the pause menu right after Resume.
+		bool backgroundPause = ConsumePendingBackgroundPause();
+		if (GetNewNeedState(kNeed_UIPause) || IsCmdQPressed() || backgroundPause)
 		{
 			CaptureMouse(false);
 			DoPaused();

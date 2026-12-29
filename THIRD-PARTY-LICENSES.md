@@ -259,7 +259,7 @@ headers not compiled on every runner. Its distinct licensed material includes:
 - Khronos OpenGL/OpenGL ES declarations (MIT) and EGL/Vulkan/video declarations
   (Apache-2.0) in `include/SDL3` and `src/video/khronos`. The MIT notice is
   reproduced in the Khronos OpenGL header notice section below, and the Apache-2.0 text is
-  reproduced in the PCG section below.
+  reproduced under "Build tooling distributed with the source" below.
 - Microsoft Direct3D 12 declarations under `src/video/directx` (MIT;
   Microsoft Corporation).
 - OpenVR declarations under `src/video/openvr` (BSD-3-Clause; Valve
@@ -906,7 +906,7 @@ License: Apache License 2.0
 Copyright The Abseil Authors.
 
 Licensed under the Apache License, Version 2.0 (see the full Apache License 2.0
-text under `### PCG-Basic` above).
+text under "Build tooling distributed with the source" above).
 
 ### xxHash (statically linked into ANGLE iOS binary)
 

@@ -46,6 +46,7 @@ SDL_Gamepad			*gSDLGamepad = NULL;
 
 static KeyState		gMouseButtonState[NUM_SUPPORTED_MOUSE_BUTTONS + 2];
 static KeyState		gRawKeyboardState[SDL_SCANCODE_COUNT];
+static bool			gKeyPressedThisFrame[SDL_SCANCODE_COUNT];	// latched key-downs, so a press and release within one frame still counts
 static KeyState		gNeedStates[NUM_CONTROL_NEEDS];
 
 char				gTextInput[64];
@@ -224,7 +225,13 @@ void UpdateInput(void)
 			case SDL_EVENT_KEY_DOWN:
 				gUserPrefersGamepad = false;
 				if (!event.key.repeat)			// a held key's auto-repeat isn't a new intent
+				{
 					HideTouchControls();
+					// Android IMEs send backspace as a key-down and key-up in the same
+					// batch, which the keyboard state polled below would never show.
+					if (event.key.scancode > SDL_SCANCODE_UNKNOWN && event.key.scancode < SDL_SCANCODE_COUNT)
+						gKeyPressedThisFrame[event.key.scancode] = true;
+				}
 				break;
 
 			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
@@ -294,11 +301,13 @@ void UpdateInput(void)
 		int minNumKeys = numkeys < SDL_SCANCODE_COUNT ? numkeys : SDL_SCANCODE_COUNT;
 
 		for (int i = 0; i < minNumKeys; i++)
-			UpdateKeyState(&gRawKeyboardState[i], keystate[i]);
+			UpdateKeyState(&gRawKeyboardState[i], keystate[i] || gKeyPressedThisFrame[i]);
 
 		// fill out the rest
 		for (int i = minNumKeys; i < SDL_SCANCODE_COUNT; i++)
-			UpdateKeyState(&gRawKeyboardState[i], false);
+			UpdateKeyState(&gRawKeyboardState[i], gKeyPressedThisFrame[i]);
+
+		SDL_memset(gKeyPressedThisFrame, 0, sizeof(gKeyPressedThisFrame));
 	}
 
 	// --------------------------------------------
@@ -527,6 +536,12 @@ Boolean GetNewNeedState(int needID)
 {
 	GAME_ASSERT(needID < NUM_CONTROL_NEEDS);
 	return gNeedStates[needID] == KEYSTATE_PRESSED;
+}
+
+Boolean GetNewMouseButtonState(uint8_t sdlButton)
+{
+	GAME_ASSERT(sdlButton < NUM_SUPPORTED_MOUSE_BUTTONS);
+	return KEYSTATE_PRESSED == gMouseButtonState[sdlButton];
 }
 
 Boolean FlushMouseButtonPress(uint8_t sdlButton)
@@ -871,6 +886,11 @@ static void HandleTouchEvent(const SDL_Event* event)
 #else
 	SDL_TouchID touchID = event->tfinger.touchID;
 
+	// A resize or safe-area change earlier in this batch invalidates the layout;
+	// rebuild it so this touch is hit-tested (and can become a menu tap) now.
+	if (!gTouchLayoutValid)
+		RefreshTouchLayout();
+
 	switch (event->type)
 	{
 		case SDL_EVENT_FINGER_DOWN:
@@ -907,8 +927,11 @@ static void HandleTouchEvent(const SDL_Event* event)
 			break;
 
 		case SDL_EVENT_FINGER_UP:
-		case SDL_EVENT_FINGER_CANCELED:
 			TouchControls_HandleFingerUp(&gTouchState, touchID, event->tfinger.fingerID);
+			break;
+
+		case SDL_EVENT_FINGER_CANCELED:
+			TouchControls_HandleFingerCanceled(&gTouchState, touchID, event->tfinger.fingerID);
 			break;
 
 		default:

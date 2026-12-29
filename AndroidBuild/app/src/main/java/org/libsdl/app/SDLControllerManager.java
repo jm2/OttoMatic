@@ -238,6 +238,10 @@ class SDLJoystickHandler {
                 SDLJoystick joystick = getJoystick(device_id);
                 if (joystick == null) {
                     InputDevice joystickDevice = InputDevice.getDevice(device_id);
+                    if (joystickDevice == null) {
+                        // Disconnected since isDeviceSDLJoystick(); the next poll drops it.
+                        continue;
+                    }
                     joystick = new SDLJoystick();
                     joystick.device_id = device_id;
                     joystick.name = joystickDevice.getName();

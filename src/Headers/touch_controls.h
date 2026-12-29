@@ -204,6 +204,7 @@ typedef struct
 	SDL_TouchID			swipeTouchId;
 	SDL_FingerID		swipeFingerId;
 	float				swipeLastX;
+	float				pendingSwipeDX;		// camera-swipe motion not yet reported by TouchControls_Evaluate
 	bool				pointerTapPending;
 	float				pointerTapX;
 	float				pointerTapY;
@@ -263,6 +264,9 @@ void TouchControls_HandleFingerMotion(TouchControllerState *state,
 void TouchControls_HandleFingerUp(TouchControllerState *state,
 								  SDL_TouchID touchID,
 								  SDL_FingerID fingerID);
+// The OS took the touch away (a system gesture, an incoming call...): release the
+// finger without treating it as a tap.
+void TouchControls_HandleFingerCanceled(TouchControllerState *state, SDL_TouchID touchID, SDL_FingerID fingerID);
 
 // Keyboard, physical gamepad, or real mouse click/wheel: hide immediately.
 void TouchControls_HandleOtherDeviceInput(TouchControllerState *state);

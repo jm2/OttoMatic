@@ -1324,6 +1324,10 @@ static void SetAttribArrayEnabled(int attrib, bool enabled)
 	else
 		glDisableVertexAttribArray((GLuint) attrib);
 	gAttribArrayEnabled[attrib] = enabled;
+
+	// Desktop GL 3.3 leaves an attribute's current value undefined after a draw
+	// that sourced it from an array, so the cached constant must be sent again.
+	gAttribCurrentValid[attrib] = false;
 }
 
 static void SetAttribCurrent(int attrib, const GLfloat* v4)
@@ -1360,28 +1364,48 @@ static void SetAttribFromState(int attrib)
 	SetAttribCurrent(attrib, v);
 }
 
-static size_t StreamUpload(GLenum target, const void* data, size_t bytes)
+#define STREAM_ALIGN 16u
+
+// Makes room for `bytes` of uploads (each padded to STREAM_ALIGN) at the current
+// offset, orphaning the buffer first if they won't fit. A draw that uploads several
+// attributes reserves them all up front, because orphaning between those uploads
+// would discard data that the draw still points to.
+static void StreamReserve(GLenum target, size_t bytes)
 {
 	GLuint buffer		= (target == GL_ARRAY_BUFFER) ? gStreamVBO : gStreamEBO;
 	size_t* offset		= (target == GL_ARRAY_BUFFER) ? &gStreamVBOOffset : &gStreamEBOOffset;
 	size_t* capacity	= (target == GL_ARRAY_BUFFER) ? &gStreamVBOCapacity : &gStreamEBOCapacity;
 
+	size_t aligned = (*offset + (STREAM_ALIGN - 1u)) & ~((size_t) STREAM_ALIGN - 1u);
+	if (aligned + bytes <= *capacity)
+		return;
+
+	if (bytes > *capacity)
+	{
+		size_t newCap = *capacity ? *capacity : 65536u;
+		while (newCap < bytes)
+			newCap *= 2u;
+		*capacity = newCap;
+	}
+	glBindBuffer(target, buffer);
+	glBufferData(target, (GLsizeiptr) *capacity, NULL, GL_STREAM_DRAW);		// orphan
+	*offset = 0;
+}
+
+static size_t StreamPaddedSize(size_t bytes)
+{
+	return (bytes + (STREAM_ALIGN - 1u)) & ~((size_t) STREAM_ALIGN - 1u);
+}
+
+static size_t StreamUpload(GLenum target, const void* data, size_t bytes)
+{
+	GLuint buffer		= (target == GL_ARRAY_BUFFER) ? gStreamVBO : gStreamEBO;
+	size_t* offset		= (target == GL_ARRAY_BUFFER) ? &gStreamVBOOffset : &gStreamEBOOffset;
+
+	StreamReserve(target, StreamPaddedSize(bytes));
 	glBindBuffer(target, buffer);
 
-	size_t aligned = (*offset + 15u) & ~((size_t) 15u);
-	if (aligned + bytes > *capacity)
-	{
-		if (bytes > *capacity)
-		{
-			size_t newCap = *capacity ? *capacity : 65536u;
-			while (newCap < bytes)
-				newCap *= 2u;
-			*capacity = newCap;
-		}
-		glBufferData(target, (GLsizeiptr) *capacity, NULL, GL_STREAM_DRAW);		// orphan
-		aligned = 0;
-	}
-
+	size_t aligned = (*offset + (STREAM_ALIGN - 1u)) & ~((size_t) STREAM_ALIGN - 1u);
 	glBufferSubData(target, (GLintptr) aligned, (GLsizeiptr) bytes, data);
 	*offset = aligned + bytes;
 	return aligned;
@@ -1532,7 +1556,8 @@ static void UseProgramForDraw(bool canDiscard)
 	}
 }
 
-static void UploadClientArray(int attrib, const ClientArray* array, GLint defaultSize, size_t first, size_t count, bool normalizedBytes)
+// Component count, stride and streamed byte count of a client array.
+static size_t ClientArrayLayout(const ClientArray* array, GLint defaultSize, size_t count, GLint* outSize, size_t* outStride)
 {
 	GLint size = array->size ? array->size : defaultSize;
 	size_t compBytes;
@@ -1551,7 +1576,21 @@ static void UploadClientArray(int attrib, const ClientArray* array, GLint defaul
 
 	size_t elemBytes = compBytes * (size_t) size;
 	size_t stride = array->stride ? (size_t) array->stride : elemBytes;
-	size_t bytes = (count - 1) * stride + elemBytes;
+	if (outSize) *outSize = size;
+	if (outStride) *outStride = stride;
+	return (count - 1) * stride + elemBytes;
+}
+
+static size_t ClientArrayBytes(const ClientArray* array, GLint defaultSize, size_t count)
+{
+	return ClientArrayLayout(array, defaultSize, count, NULL, NULL);
+}
+
+static void UploadClientArray(int attrib, const ClientArray* array, GLint defaultSize, size_t first, size_t count, bool normalizedBytes)
+{
+	GLint size;
+	size_t stride;
+	size_t bytes = ClientArrayLayout(array, defaultSize, count, &size, &stride);
 
 	const uint8_t* src = (const uint8_t*) array->ptr + first * stride;
 	size_t offset = StreamUpload(GL_ARRAY_BUFFER, src, bytes);
@@ -1654,16 +1693,34 @@ static void DrawClientArrays(GLenum mode, const GLuint* indices, size_t indexCou
 
 	glBindVertexArray(gVAO);
 
+	ClientArray normals = gNormalArray;
+	normals.size = 3;
+	const bool useNormals = gNormalArray.enabled && gNormalArray.ptr;
+	const bool useColors = gColorArray.enabled && gColorArray.ptr;
+
+			/* RESERVE STREAM SPACE FOR EVERY ATTRIBUTE OF THIS DRAW */
+
+	size_t streamBytes = StreamPaddedSize(ClientArrayBytes(&gVertexArray, 4, vertexCount));
+	if (useNormals)
+		streamBytes += StreamPaddedSize(ClientArrayBytes(&normals, 3, vertexCount));
+	if (useColors)
+		streamBytes += StreamPaddedSize(ClientArrayBytes(&gColorArray, 4, vertexCount));
+	for (int u = 0; u < MAX_UNITS; u++)
+	{
+		const ClientArray* tc = &gUnits[u].texCoordArray;
+		if (UnitActive(u) && tc->enabled && tc->ptr)
+			streamBytes += StreamPaddedSize(ClientArrayBytes(tc, 4, vertexCount));
+	}
+	StreamReserve(GL_ARRAY_BUFFER, streamBytes);
+
 			/* POSITIONS */
 
 	UploadClientArray(kAttrib_Position, &gVertexArray, 4, first, vertexCount, false);
 
 			/* NORMALS */
 
-	if (gNormalArray.enabled && gNormalArray.ptr)
+	if (useNormals)
 	{
-		ClientArray normals = gNormalArray;
-		normals.size = 3;
 		UploadClientArray(kAttrib_Normal, &normals, 3, first, vertexCount, true);
 	}
 	else
@@ -1677,7 +1734,7 @@ static void DrawClientArrays(GLenum mode, const GLuint* indices, size_t indexCou
 	GLfloat minA = gCurrentColor[3], maxA = gCurrentColor[3];
 	bool alphaKnown = true;
 
-	if (gColorArray.enabled && gColorArray.ptr)
+	if (useColors)
 	{
 		UploadClientArray(kAttrib_Color, &gColorArray, 4, first, vertexCount, true);
 		if (AlphaTestMayMatter())

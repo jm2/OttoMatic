@@ -34,7 +34,7 @@ This repository builds on [Iliyas Jorio’s port](https://github.com/jorio/OttoM
 
 - **Windows / Linux:** a GPU and driver with OpenGL 3.3 Core Profile
 - **macOS:** macOS 12 or later (OpenGL 4.1 Core Profile)
-- **Android:** Android 7.0 or later with OpenGL ES 3.0
+- **Android:** Android 7.0 or later on a 64-bit device (arm64-v8a or x86_64) with OpenGL ES 3.0
 - **iOS / tvOS:** iOS 13 / tvOS 13 or later. These builds are unsigned and must be re-signed (with AltStore, Sideloadly or your own Apple ID in Xcode) before they install.
 
 ### More documentation

@@ -101,6 +101,7 @@ void TouchControls_ClearFingers(TouchControllerState *state)
 	ReleaseSwipe(state);
 	state->stickX = 0.0f;
 	state->stickY = 0.0f;
+	state->pendingSwipeDX = 0.0f;
 	state->pointerTapPending = false;
 	memset(state->fingers, 0, sizeof(state->fingers));
 	memset(state->controlPressed, 0, sizeof(state->controlPressed));
@@ -512,11 +513,18 @@ bool TouchControls_HandleFingerDown(TouchControllerState *state,
 		return false;
 
 	bool wasVisible = state->visible;
+
+	// A touch in a new context (say, gameplay right after Resume) belongs to that
+	// context: drop the old context's fingers now, before this one is claimed, or
+	// the next evaluation would see the switch and drop this finger too.
+	if (wasVisible && layout && state->lastContext != layout->context)
+		TouchControls_ClearFingers(state);
+	if (layout)
+		state->lastContext = layout->context;
+
 	state->visible = true;
 	state->freshTapPending = true;
 	state->mouseMotionAccum = 0.0f;
-	if (!wasVisible && layout)
-		state->lastContext = layout->context;
 
 	TouchFingerSlot *slot = FindFinger(state, touchID, fingerID);
 	if (!slot)
@@ -609,6 +617,15 @@ void TouchControls_HandleFingerMotion(TouchControllerState *state,
 	NormToLogical(layout, normX, normY, &lx, &ly);
 	slot->lastX = lx;
 	slot->lastY = ly;
+
+	// Accumulate camera swivel as the finger moves, so motion that arrives in the
+	// same batch as the release still turns the camera.
+	if (IsSwipeFinger(state, touchID, fingerID))
+	{
+		state->pendingSwipeDX += lx - state->swipeLastX;
+		state->swipeLastX = lx;
+	}
+
 	float dx = lx - slot->downX;
 	float dy = ly - slot->downY;
 	float travel = sqrtf(dx * dx + dy * dy);
@@ -625,7 +642,7 @@ void TouchControls_HandleFingerMotion(TouchControllerState *state,
 	}
 }
 
-void TouchControls_HandleFingerUp(TouchControllerState *state, SDL_TouchID touchID, SDL_FingerID fingerID)
+static void ReleaseFinger(TouchControllerState *state, SDL_TouchID touchID, SDL_FingerID fingerID, bool allowTap)
 {
 	if (!state)
 		return;
@@ -633,7 +650,7 @@ void TouchControls_HandleFingerUp(TouchControllerState *state, SDL_TouchID touch
 	TouchFingerSlot *slot = FindFinger(state, touchID, fingerID);
 	if (slot)
 	{
-		if (slot->tapCandidate && slot->travel <= TOUCH_TAP_MAX_TRAVEL)
+		if (allowTap && slot->tapCandidate && slot->travel <= TOUCH_TAP_MAX_TRAVEL)
 		{
 			state->pointerTapPending = true;
 			state->pointerTapX = slot->lastX;
@@ -645,7 +662,17 @@ void TouchControls_HandleFingerUp(TouchControllerState *state, SDL_TouchID touch
 	if (IsStickFinger(state, touchID, fingerID))
 		ReleaseStick(state);
 	if (IsSwipeFinger(state, touchID, fingerID))
-		ReleaseSwipe(state);
+		ReleaseSwipe(state);			// pendingSwipeDX is still reported by the next evaluation
+}
+
+void TouchControls_HandleFingerUp(TouchControllerState *state, SDL_TouchID touchID, SDL_FingerID fingerID)
+{
+	ReleaseFinger(state, touchID, fingerID, true);
+}
+
+void TouchControls_HandleFingerCanceled(TouchControllerState *state, SDL_TouchID touchID, SDL_FingerID fingerID)
+{
+	ReleaseFinger(state, touchID, fingerID, false);
 }
 
 void TouchControls_HandleOtherDeviceInput(TouchControllerState *state)
@@ -732,8 +759,12 @@ void TouchControls_Evaluate(TouchControllerState *state, const TouchConfig *conf
 		memset(state->latchedControlPressed, 0, sizeof(state->latchedControlPressed));
 		state->stickX = 0.0f;
 		state->stickY = 0.0f;
+		state->pendingSwipeDX = 0.0f;
 		return;
 	}
+
+	state->output.cameraSwipeDX = state->pendingSwipeDX;
+	state->pendingSwipeDX = 0.0f;
 
 	// The stick and swipe owners must still be live.
 	if (state->stickFingerActive && (!FindFinger(state, state->stickTouchId, state->stickFingerId) || !layout->stick.enabled))
@@ -775,11 +806,7 @@ void TouchControls_Evaluate(TouchControllerState *state, const TouchConfig *conf
 		}
 
 		if (IsSwipeFinger(state, slot->touchId, slot->id))
-		{
-			state->output.cameraSwipeDX += lx - state->swipeLastX;
-			state->swipeLastX = lx;
-			continue;
-		}
+			continue;					// its motion was accumulated as it arrived
 
 		if (slot->tapCandidate)		// menu taps act on the menu, not on overlay buttons they slide over
 			continue;

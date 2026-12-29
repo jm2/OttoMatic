@@ -5,6 +5,8 @@ renderer builds (desktop GL Core vs OpenGL ES 3.0) draw the same frames.
 Usage: VerifySmokeFrames.py <primary binary> [<comparison binary>]
 """
 
+from __future__ import annotations
+
 from collections import Counter
 import os
 from pathlib import Path
@@ -13,14 +15,18 @@ import sys
 import tempfile
 
 # The main menu plus a spread of levels covering fog, water, lava, the saucer
-# level and the final boss.
-TARGETS = [["--smoke-menu"]] + [["--smoke-level", str(level)] for level in (0, 2, 3, 5, 6, 7, 9)]
+# level and the final boss, at 800x600. Levels 0, 3 and 7 also run at 640x480,
+# where a stale vertex-attribute constant once miscolored a few dozen pixels.
+TARGETS = ([(["--smoke-menu"], "800x600")]
+           + [(["--smoke-level", str(level)], "800x600") for level in (0, 2, 3, 5, 6, 7, 9)]
+           + [(["--smoke-level", str(level)], "640x480") for level in (0, 3, 7)])
 FRAMES = 90
-SIZE = "800x600"
 
-# Software rasterizers round a little differently between the two pipelines.
+# Software rasterizers round a little differently between the two pipelines, but
+# only by a few levels per channel. A pixel that is off by more than
+# DIFFERENT_PIXEL_DELTA is a rendering difference, so allow almost none.
 MAX_MEAN_ABS_DIFF = 2.0
-MAX_DIFFERENT_PIXELS = 0.01
+MAX_DIFFERENT_PIXELS = 0.0001
 DIFFERENT_PIXEL_DELTA = 24
 
 
@@ -56,8 +62,8 @@ def parse_ppm(path: Path) -> tuple[int, int, bytes]:
     return width, height, pixels
 
 
-def dump_frame(binary: Path, target: list[str], out_ppm: Path) -> tuple[int, int, bytes]:
-    label = f"{binary.parent.name} {' '.join(target)}"
+def dump_frame(binary: Path, target: list[str], size: str, out_ppm: Path) -> tuple[int, int, bytes]:
+    label = f"{binary.parent.name} {' '.join(target)} at {size}"
     with tempfile.TemporaryDirectory(prefix="otto-frame-", dir=os.environ.get("TMPDIR") or None) as scratch:
         env = os.environ.copy()
         env.update(
@@ -69,7 +75,7 @@ def dump_frame(binary: Path, target: list[str], out_ppm: Path) -> tuple[int, int
             XDG_DATA_HOME=scratch,
             XDG_CACHE_HOME=scratch,
         )
-        args = [str(binary), *target, "--smoke-frames", str(FRAMES), "--smoke-size", SIZE,
+        args = [str(binary), *target, "--smoke-frames", str(FRAMES), "--smoke-size", size,
                 "--smoke-dump", str(out_ppm)]
         result = subprocess.run(args, env=env, cwd=binary.parent, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, timeout=180)
@@ -114,8 +120,8 @@ def compare_frames(a: tuple[int, int, bytes], b: tuple[int, int, bytes], label: 
     diff_frac = different / (wa * ha)
     if mad > MAX_MEAN_ABS_DIFF or diff_frac > MAX_DIFFERENT_PIXELS:
         raise AssertionError(f"{label}: renderers differ: mean abs diff {mad:.3f} (limit {MAX_MEAN_ABS_DIFF}), "
-                             f"{diff_frac:.2%} of pixels off by more than {DIFFERENT_PIXEL_DELTA} "
-                             f"(limit {MAX_DIFFERENT_PIXELS:.0%})")
+                             f"{diff_frac:.3%} of pixels off by more than {DIFFERENT_PIXEL_DELTA} "
+                             f"(limit {MAX_DIFFERENT_PIXELS:.2%})")
     print(f"PASS: {label} parity (mean abs diff {mad:.3f}, {diff_frac:.3%} pixels differ)", flush=True)
 
 
@@ -129,11 +135,11 @@ def main() -> None:
 
     with tempfile.TemporaryDirectory(prefix="otto-ppm-", dir=os.environ.get("TMPDIR") or None) as tmpdir:
         tmp = Path(tmpdir)
-        for index, target in enumerate(TARGETS):
-            frame_a = dump_frame(primary, target, tmp / f"a{index}.ppm")
+        for index, (target, size) in enumerate(TARGETS):
+            frame_a = dump_frame(primary, target, size, tmp / f"a{index}.ppm")
             if comparison is not None:
-                frame_b = dump_frame(comparison, target, tmp / f"b{index}.ppm")
-                compare_frames(frame_a, frame_b, " ".join(target))
+                frame_b = dump_frame(comparison, target, size, tmp / f"b{index}.ppm")
+                compare_frames(frame_a, frame_b, f"{' '.join(target)} at {size}")
 
     print("All frame checks passed.")
 

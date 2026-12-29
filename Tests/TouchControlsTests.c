@@ -2,8 +2,8 @@
 // TouchControlsTests.c
 // Unit tests for TouchControls.c: direct-touch device filtering, show/hide rules,
 // menu and gameplay layouts across aspect ratios and safe areas, the movement
-// stick (fixed, floating) and arrows, camera swipes, menu taps, same-frame taps,
-// context switches and ghost-finger pruning.
+// stick (fixed, floating) and arrows, camera swipes, menu taps and cancels,
+// same-frame taps, context switches and ghost-finger pruning.
 //
 
 #include "touch_controls.h"
@@ -504,6 +504,17 @@ static void TestCameraSwipe(void)
 	TouchControls_Evaluate(&state, &cfg, &game);				// no motion, no turn
 	CHECK(state.output.cameraSwipeDX == 0.0f);
 
+	// Motion that arrives in the same batch as the release still turns the camera.
+	Move(&state, &game, 50, sx + 60.0f, sy + 5.0f);
+	Up(&state, 50);
+	CHECK(!state.swipeFingerActive);
+	TouchControls_Evaluate(&state, &cfg, &game);
+	CHECK(fabsf(state.output.cameraSwipeDX - 30.0f) < 0.05f);
+	TouchControls_Evaluate(&state, &cfg, &game);				// reported exactly once
+	CHECK(state.output.cameraSwipeDX == 0.0f);
+	CHECK(Down(&state, &cfg, &game, 50, sx, sy));
+	CHECK(state.swipeFingerActive);
+
 	// Swiping across the buttons doesn't press them.
 	const TouchButtonSpec *jump = FindButton(&game, kTouchControl_Jump);
 	Move(&state, &game, 50, jump->cx, jump->cy);
@@ -577,6 +588,16 @@ static void TestMenuTaps(void)
 	CHECK(!state.output.uiDown);
 	Up(&state, 63);
 
+	// A canceled touch (the OS took it over) is released without becoming a tap,
+	// and other fingers stay down.
+	CHECK(Down(&state, &cfg, &menu, 65, 20.0f, -30.0f));
+	CHECK(Down(&state, &cfg, &menu, 66, down->cx, down->cy));
+	TouchControls_HandleFingerCanceled(&state, 1, 65);
+	CHECK(!TouchControls_ConsumePointerTap(&state, &tx, &ty));
+	TouchControls_Evaluate(&state, &cfg, &menu);
+	CHECK(state.output.uiDown);
+	Up(&state, 66);
+
 	// Gameplay touches never become menu taps.
 	TouchLayout game;
 	TouchControls_ComputeLayout(854.0f, 480.0f, NULL, kTouchContext_Gameplay, &cfg, &game);
@@ -616,6 +637,25 @@ static void TestSameFrameTapContextSwitchAndPruning(void)
 	for (int i = 0; i < TOUCH_MAX_FINGERS; i++)
 		CHECK(!state.fingers[i].active);
 	CHECK(state.visible);
+
+	// The first touch after returning to gameplay (say, right after Resume) keeps
+	// working: the menu's leftover finger is dropped, not the new one.
+	Reveal(&state, &cfg, &game);
+	TouchControls_Evaluate(&state, &cfg, &menu);					// the pause menu was showing
+	CHECK(state.visible && state.lastContext == kTouchContext_Menu);
+	CHECK(Down(&state, &cfg, &menu, 75, 0.0f, 0.0f));			// a menu finger still held
+	CHECK(Down(&state, &cfg, &game, 76, game.stick.restX, game.stick.restY));
+	CHECK(state.lastContext == kTouchContext_Gameplay);
+	CHECK(state.stickFingerActive);
+	Move(&state, &game, 76, game.stick.restX + 200.0f, game.stick.restY);
+	TouchControls_Evaluate(&state, &cfg, &game);
+	CHECK(state.stickFingerActive);
+	CHECK(state.output.moveX > 0.9f);
+	int stillDown = 0;
+	for (int i = 0; i < TOUCH_MAX_FINGERS; i++)
+		stillDown += state.fingers[i].active ? 1 : 0;
+	CHECK(stillDown == 1);
+	Up(&state, 76);
 
 	// Fingers SDL stopped reporting are dropped after the grace period.
 	Reveal(&state, &cfg, &game);

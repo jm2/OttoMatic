@@ -650,6 +650,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 	target_sources(${GAME_TARGET} PRIVATE
 		"${CMAKE_SOURCE_DIR}/tvOSBuild/OttoMatic/LaunchScreen.storyboard"
 		"${CMAKE_SOURCE_DIR}/tvOSBuild/OttoMatic/Assets.xcassets"
+		"${CMAKE_SOURCE_DIR}/tvOSBuild/OttoMatic/PrivacyInfo.xcprivacy"
 		"${CMAKE_SOURCE_DIR}/LICENSE.md"
 		"${CMAKE_SOURCE_DIR}/THIRD-PARTY-LICENSES.md"
 		"${GAME_DATADIR}"
@@ -657,6 +658,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 	set_source_files_properties(
 		"${CMAKE_SOURCE_DIR}/tvOSBuild/OttoMatic/LaunchScreen.storyboard"
 		"${CMAKE_SOURCE_DIR}/tvOSBuild/OttoMatic/Assets.xcassets"
+		"${CMAKE_SOURCE_DIR}/tvOSBuild/OttoMatic/PrivacyInfo.xcprivacy"
 		"${CMAKE_SOURCE_DIR}/LICENSE.md"
 		"${CMAKE_SOURCE_DIR}/THIRD-PARTY-LICENSES.md"
 		"${GAME_DATADIR}"
@@ -737,7 +739,7 @@ if(BUILD_TESTING AND NOT OTTO_IS_MOBILE)
 		if(MSVC)
 			target_compile_definitions(OttoMaticTouchControlsTests PRIVATE WIN32_LEAN_AND_MEAN NOGDI NOUSER)
 		endif()
-		if(WIN32)
+		if(WIN32 AND NOT SDL_STATIC)		# static SDL has no DLL to copy
 			add_custom_command(TARGET OttoMaticTouchControlsTests POST_BUILD
 				COMMAND ${CMAKE_COMMAND} -E copy_if_different
 					$<TARGET_RUNTIME_DLLS:OttoMaticTouchControlsTests> $<TARGET_FILE_DIR:OttoMaticTouchControlsTests>

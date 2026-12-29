@@ -110,7 +110,7 @@ PACKAGE=1 CODE_SIGNING_ALLOWED=NO ./build_ios.sh  device   # -> OttoMatic-<ver>-
 PACKAGE=1 CODE_SIGNING_ALLOWED=NO ./build_tvos.sh device   # -> OttoMatic-<ver>-tvos-unsigned.zip
 ```
 
-The unsigned `.ipa` / `.app` must be re-signed (AltStore, Sideloadly, or your own Apple ID in Xcode) before it will install on hardware. iOS renders through ANGLE on Metal: `build_ios.sh` downloads the prebuilt ANGLE XCFrameworks from [jm2/angle-ios](https://github.com/jm2/angle-ios), checks their SHA-256, and keeps them in the gitignored `cache/angle-ios/` directory (set `ANGLE_IOS_DIR` to use a local copy). tvOS uses Apple's OpenGL ES 3.0 framework. See [iOSBuild/README.md](iOSBuild/README.md) for the full iOS walkthrough, manual CMake steps, and troubleshooting.
+The unsigned `.ipa` / `.app` must be re-signed (AltStore, Sideloadly, or your own Apple ID in Xcode) before it will install on hardware. iOS renders through ANGLE on Metal: `build_ios.sh` downloads the prebuilt ANGLE XCFrameworks from [jm2/angle-ios](https://github.com/jm2/angle-ios), checks their SHA-256, and keeps them in the gitignored `cache/angle-ios/` directory (set `ANGLE_IOS_DIR` to use a local copy). tvOS uses Apple's OpenGL ES 3.0 framework. The layered Apple TV icons are generated from `packaging/io.jor.ottomatic.png` by `python3 tools/gen_tvos_icons.py`. See [iOSBuild/README.md](iOSBuild/README.md) for the full iOS walkthrough, manual CMake steps, and troubleshooting.
 
 ### Android (Android SDK + NDK 29.0.14206865 required)
 
@@ -119,7 +119,7 @@ The unsigned `.ipa` / `.app` must be re-signed (AltStore, Sideloadly, or your ow
 ./build_android.sh run       # also installs and launches it on a connected device or emulator
 ```
 
-`JAVA_HOME`, `ANDROID_HOME` and the pinned NDK are found automatically in a standard Android Studio install; set them yourself if the build can't find them. Windows users can run `build_android.ps1`, which applies the same SDK, NDK and staging rules. Both scripts need Ninja. Environment settings: `ABIS="arm64-v8a"` limits which ABIs are built, `GRADLE_TASK=assembleRelease` picks another Gradle task, and `SKIP_GRADLE=1` only compiles the native code. The APK targets Android 7.0 (API 24) and later, including Chromebooks and Android TV.
+`JAVA_HOME`, `ANDROID_HOME` and the pinned NDK are found automatically in a standard Android Studio install; set them yourself if the build can't find them. Windows users can run `build_android.ps1`, which applies the same SDK, NDK and staging rules. Both scripts need Ninja. Environment settings: `ABIS="arm64-v8a"` limits which ABIs are built, `GRADLE_TASK=assembleRelease` picks another Gradle task, and `SKIP_GRADLE=1` only compiles the native code. The APK targets Android 7.0 (API 24) and later on 64-bit devices (arm64-v8a and x86_64; 32-bit-only devices aren't supported), including Chromebooks and Android TV.
 
 On first launch the game copies its data from the APK into app storage; it does this again only when the data in the APK changes.
 
@@ -170,8 +170,8 @@ Set these under Settings > Secrets and variables > Actions on your fork.
 | Secret | Used for |
 |--------|----------|
 | `APPLE_CODE_SIGN_IDENTITY` | macOS code-signing identity |
-| `APPLE_DEVELOPER_CERTIFICATE_P12_BASE64` / `…_PASSWORD` | macOS signing certificate (base64 `.p12` and its password) |
-| `APPLE_NOTARIZATION_USERNAME` / `…_PASSWORD` | macOS notarization (notarytool) |
+| `APPLE_DEVELOPER_CERTIFICATE_P12_BASE64` / `APPLE_DEVELOPER_CERTIFICATE_PASSWORD` | macOS signing certificate (base64 `.p12` and its password) |
+| `APPLE_NOTARIZATION_USERNAME` / `APPLE_NOTARIZATION_PASSWORD` | macOS notarization (notarytool) |
 | `APPLE_DEVELOPMENT_TEAM` | macOS notarization team ID |
 | `ANDROID_SIGNING_KEY` | base64 Android release keystore |
 | `ANDROID_KEY_ALIAS` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_PASSWORD` | Android keystore alias and passwords |

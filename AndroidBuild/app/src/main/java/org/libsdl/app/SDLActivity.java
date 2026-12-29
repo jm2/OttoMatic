@@ -1610,18 +1610,22 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         args.putStringArray("buttonTexts", buttonTexts);
         args.putIntArray("colors", colors);
 
-        // trigger Dialog creation on UI thread
-
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                messageboxCreateAndShow(args);
-            }
-        });
-
-        // block the calling thread
+        // Hold the monitor from before the dialog is posted until wait() releases it,
+        // so a dismissal can't notify before this thread is waiting.
 
         synchronized (messageboxSelection) {
+
+            // trigger Dialog creation on UI thread
+
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    messageboxCreateAndShow(args);
+                }
+            });
+
+            // block the calling thread
+
             try {
                 messageboxSelection.wait();
             } catch (InterruptedException ex) {

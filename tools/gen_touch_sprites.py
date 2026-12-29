@@ -189,8 +189,10 @@ def finish(img, path):
     rgb = np.where(a > 1e-5, rgba[..., :3] / np.maximum(a, 1e-5), 0)
     straight = np.concatenate([np.clip(rgb, 0, 1), np.clip(a, 0, 1)], axis=-1)
     big = Image.fromarray((straight * 255 + 0.5).astype(np.uint8), "RGBA")
-    # Downsample in premultiplied space to avoid dark fringes.
-    pm = Image.fromarray((np.clip(rgba, 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA")
+    # Downsample in premultiplied space to avoid dark fringes. The data is already
+    # premultiplied, so it must be labeled RGBa: an RGBA resize premultiplies again.
+    pm_bytes = (np.clip(rgba, 0, 1) * 255 + 0.5).astype(np.uint8)
+    pm = Image.frombytes("RGBa", (pm_bytes.shape[1], pm_bytes.shape[0]), pm_bytes.tobytes())
     small_pm = np.asarray(pm.resize((FINAL, FINAL), Image.LANCZOS), np.float32) / 255
     sa = small_pm[..., 3:4]
     srgb = np.where(sa > 1e-4, small_pm[..., :3] / np.maximum(sa, 1e-4), 0)

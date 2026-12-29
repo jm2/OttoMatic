@@ -5,6 +5,8 @@ live. Check that every build system reads it instead of keeping its own copy.
 Usage: VersionMetadataTests.py <repository root>
 """
 
+from __future__ import annotations
+
 from pathlib import Path
 import re
 import sys

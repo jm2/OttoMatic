@@ -442,6 +442,8 @@ static int HitTestMenuRow(float mx, float my, int* outColumn)
 	return -1;
 }
 
+static bool gMenuRowFromTouch = false;		// the selected row came from a touch tap, not the mouse pointer
+
 static void NavigateSettingEntriesTouchTap(void)
 {
 	gTouchActivate = false;
@@ -460,12 +462,17 @@ static void NavigateSettingEntriesTouchTap(void)
 	gMouseHoverValidRow = true;
 	gMouseHoverColumn = column;
 	gTouchActivate = true;
+	gMenuRowFromTouch = true;
 }
 
 static void NavigateSettingEntriesMouseHover(void)
 {
-	if (!gMouseMotionNow)
+	// After a tap picked the row, a click must act on the row under the mouse
+	// pointer, so hit-test again on a click even if the mouse hasn't moved.
+	bool clickAfterTouch = gMenuRowFromTouch && GetNewMouseButtonState(SDL_BUTTON_LEFT);
+	if (!gMouseMotionNow && !clickAfterTouch)
 		return;
+	gMenuRowFromTouch = false;
 
 	float mxRaw, myRaw;
 	SDL_GetMouseState(&mxRaw, &myRaw);
@@ -834,9 +841,17 @@ static void UnbindMouseButtonFromAllRemappableInputNeeds(int8_t id)
 	}
 }
 
+// Touch-only players have no Escape key or Start button: a tap anywhere cancels
+// a binding capture and keeps the old binding.
+static bool ConsumeTouchCancel(void)
+{
+	float x, y;
+	return ConsumeTouchMenuTap(&x, &y);
+}
+
 static void AwaitKeyPress(void)
 {
-	if (GetNewKeyState(SDL_SCANCODE_ESCAPE))
+	if (GetNewKeyState(SDL_SCANCODE_ESCAPE) || ConsumeTouchCancel())
 	{
 		MakeTextAtRowCol(GetKeyBindingName(gMenuRow, gKeyColumn), gMenuRow, 1 + gKeyColumn);
 		gMenuState = kMenuStateReady;
@@ -866,7 +881,8 @@ static void AwaitKeyPress(void)
 static void AwaitPadPress(void)
 {
 	if (GetNewKeyState(SDL_SCANCODE_ESCAPE)
-		|| SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_START))
+		|| SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_START)
+		|| ConsumeTouchCancel())
 	{
 		MakeTextAtRowCol(GetPadBindingName(gMenuRow, gPadColumn), gMenuRow, 1 + gPadColumn);
 		gMenuState = kMenuStateReady;
@@ -935,7 +951,7 @@ static void AwaitPadPress(void)
 
 static void AwaitMouseClick(void)
 {
-	if (GetNewKeyState(SDL_SCANCODE_ESCAPE))
+	if (GetNewKeyState(SDL_SCANCODE_ESCAPE) || ConsumeTouchCancel())
 	{
 		MakeTextAtRowCol(GetMouseBindingName(gMenuRow), gMenuRow, 1);
 		gMenuState = kMenuStateReady;

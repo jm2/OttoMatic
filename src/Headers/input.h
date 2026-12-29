@@ -100,6 +100,7 @@ Boolean GetNewKeyState(unsigned short sdlScanCode);
 Boolean GetKeyState(unsigned short sdlScanCode);
 Boolean GetNewNeedState(int needID);
 Boolean GetNeedState(int needID);
+Boolean GetNewMouseButtonState(uint8_t sdlButton);		// like FlushMouseButtonPress, but doesn't consume the press
 Boolean FlushMouseButtonPress(uint8_t sdlButton);
 Boolean UserWantsOut(void);
 Boolean IsCmdQPressed(void);

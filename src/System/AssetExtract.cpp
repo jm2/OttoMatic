@@ -7,18 +7,111 @@
 #include <stdexcept>
 #include <string>
 
-static std::string LoadAssetText(const char* path)
+#if defined(__ANDROID__)
+#include <jni.h>
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
+#endif
+
+// Reads a file from the filesystem (used for the installed content marker).
+static std::string LoadFileText(const char* path)
 {
     size_t size = 0;
     std::unique_ptr<void, decltype(&SDL_free)> bytes(SDL_LoadFile(path, &size), SDL_free);
     if (!bytes)
-        throw std::runtime_error(std::string("Couldn't read asset: ") + path);
+        throw std::runtime_error(std::string("Couldn't read file: ") + path);
     return std::string(static_cast<const char*>(bytes.get()), size);
 }
 
+#if defined(__ANDROID__)
+
+// Reads packaged files straight from the APK. SDL_LoadFile looks in internal
+// storage before the APK for relative paths, and the extracted Data directory
+// lives there, so during an update it would hand back the previous version's files.
+class PackagedAssets
+{
+public:
+    PackagedAssets()
+    {
+        mEnv = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+        jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());	// local reference
+        if (!mEnv || !activity)
+            throw std::runtime_error("Couldn't reach the Android activity to read assets");
+
+        jclass activityClass = mEnv->GetObjectClass(activity);
+        jmethodID getAssets = mEnv->GetMethodID(activityClass, "getAssets", "()Landroid/content/res/AssetManager;");
+        mEnv->DeleteLocalRef(activityClass);
+        if (getAssets)
+            mJavaManager = mEnv->CallObjectMethod(activity, getAssets);
+        mEnv->DeleteLocalRef(activity);
+        if (mEnv->ExceptionCheck())
+        {
+            mEnv->ExceptionClear();
+            Release();
+            throw std::runtime_error("Couldn't get the Android AssetManager");
+        }
+
+        mManager = mJavaManager ? AAssetManager_fromJava(mEnv, mJavaManager) : nullptr;
+        if (!mManager)
+        {
+            Release();
+            throw std::runtime_error("Couldn't get the Android AssetManager");
+        }
+    }
+
+    ~PackagedAssets() { Release(); }
+
+    PackagedAssets(const PackagedAssets&) = delete;
+    PackagedAssets& operator=(const PackagedAssets&) = delete;
+
+    std::string Read(const char* path) const
+    {
+        AAsset* asset = AAssetManager_open(mManager, path, AASSET_MODE_STREAMING);
+        if (!asset)
+            throw std::runtime_error(std::string("Couldn't read asset: ") + path);
+
+        std::string bytes;
+        char buffer[64 * 1024];
+        int got;
+        while ((got = AAsset_read(asset, buffer, sizeof(buffer))) > 0)
+            bytes.append(buffer, static_cast<size_t>(got));
+        AAsset_close(asset);
+
+        if (got < 0)
+            throw std::runtime_error(std::string("Couldn't read asset: ") + path);
+        return bytes;
+    }
+
+private:
+    void Release()
+    {
+        // The AAssetManager is only valid while its Java object is referenced.
+        mManager = nullptr;
+        if (mEnv && mJavaManager)
+            mEnv->DeleteLocalRef(mJavaManager);
+        mJavaManager = nullptr;
+    }
+
+    JNIEnv* mEnv = nullptr;
+    jobject mJavaManager = nullptr;
+    AAssetManager* mManager = nullptr;
+};
+
+#else
+
+// Other platforms don't extract assets; this keeps the file building everywhere.
+class PackagedAssets
+{
+public:
+    std::string Read(const char* path) const { return LoadFileText(path); }
+};
+
+#endif
+
 void ExtractAndroidAssets(const fs::path& destinationRoot)
 {
-    const std::string contentId = LoadAssetText("Data/content.sha256");
+    const PackagedAssets packaged;
+    const std::string contentId = packaged.Read("Data/content.sha256");
     if (contentId.size() != 64 || !std::all_of(contentId.begin(), contentId.end(), [](char c) {
             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
         }))
@@ -37,7 +130,7 @@ void ExtractAndroidAssets(const fs::path& destinationRoot)
     {
         try
         {
-            current = LoadAssetText(reinterpret_cast<const char*>(marker.u8string().c_str())) == contentId;
+            current = LoadFileText(reinterpret_cast<const char*>(marker.u8string().c_str())) == contentId;
         }
         catch (const std::runtime_error&)
         {
@@ -56,7 +149,7 @@ void ExtractAndroidAssets(const fs::path& destinationRoot)
     fs::create_directories(staging);
     try
     {
-        std::istringstream manifest(LoadAssetText("Data/files.txt"));
+        std::istringstream manifest(packaged.Read("Data/files.txt"));
         std::string line;
         while (std::getline(manifest, line))
         {
@@ -87,7 +180,7 @@ void ExtractAndroidAssets(const fs::path& destinationRoot)
 
             const fs::path output = staging / relative;
             fs::create_directories(output.parent_path());
-            const std::string bytes = LoadAssetText(asset.generic_string().c_str());
+            const std::string bytes = packaged.Read(asset.generic_string().c_str());
             if (!SDL_SaveFile(reinterpret_cast<const char*>(output.u8string().c_str()), bytes.data(), bytes.size()))
                 throw std::runtime_error("Couldn't save extracted asset: " + line);
         }
