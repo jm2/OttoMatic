@@ -167,11 +167,39 @@ jobs:
           sdkmanager --install "platforms;android-35" "build-tools;37.0.0" "ndk;29.0.14206865"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/29.0.14206865" >> "$GITHUB_ENV"
 
+      # Names that AGP's default ignoreAssetsPattern leaves out of the APK, in mixed
+      # case, plus one control file that must be kept. The asset manifest has to
+      # agree with what AGP actually packages, or first launch breaks.
+      - name: Plant asset names that the APK leaves out
+        if: matrix.target.variant == 'Debug'
+        run: |
+          set -euo pipefail
+          mkdir -p Data/cvs Data/Cvs/sub Data/_tmp
+          for f in Data/cvs/Entries Data/Cvs/sub/Root Data/Thumbs.DB Data/Sprites/a.SCC \
+                   Data/.DS_STORE Data/_tmp/x.bin "Data/Sprites/b.png~" Data/Sprites/cvs-control.bin; do
+            printf 'fixture\n' > "$f"
+          done
+
       - name: Build Android ${{ matrix.target.variant }} APK
         env:
           ABIS: ${{ matrix.target.abi }}
           GRADLE_TASK: assemble${{ matrix.target.variant }}
         run: ./build_android.sh
+
+      - name: Check the APK's game data against its asset manifest
+        env:
+          VARIANT: ${{ matrix.target.variant }}
+        run: |
+          set -euo pipefail
+          if [ "$VARIANT" = Debug ]; then
+            python3 Tests/VerifyApkAssets.py AndroidBuild/app/build/outputs/apk/debug/app-debug.apk \
+              --require Data/Sprites/cvs-control.bin \
+              --absent Data/cvs/Entries --absent Data/Cvs/sub/Root --absent Data/Thumbs.DB \
+              --absent Data/Sprites/a.SCC --absent Data/.DS_STORE --absent Data/_tmp/x.bin \
+              --absent "Data/Sprites/b.png~"
+          else
+            python3 Tests/VerifyApkAssets.py AndroidBuild/app/build/outputs/apk/release/app-release-unsigned.apk
+          fi
 
       - name: Lint Android package
         run: ./gradlew lint${{ matrix.target.variant }}

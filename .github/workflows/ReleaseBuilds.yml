@@ -364,6 +364,9 @@ jobs:
           print(f"Verified dual-ABI APK native libs: {so_entries}")
           PY
 
+      - name: Check the APK's game data against its asset manifest
+        run: python3 Tests/VerifyApkAssets.py AndroidBuild/app/build/outputs/apk/release/app-release-unsigned.apk
+
       - name: Sign and verify release APK
         if: ${{ github.event_name == 'push' }}
         env:

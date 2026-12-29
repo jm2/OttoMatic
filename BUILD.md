@@ -139,6 +139,8 @@ CMake builds the unit tests along with the game; run them with `ctest --test-dir
 
 On Linux, `python3 Tests/StartupSmokeTests.py build/OttoMatic` boots every level, the main menu and each touch overlay layout headlessly with SDL's offscreen video and dummy audio drivers, and checks that bad smoke options are rejected. `python3 Tests/VerifySmokeFrames.py build/OttoMatic build-gles3/OttoMatic` checks that rendered frames aren't blank and that the desktop GL and OpenGL ES 3.0 renderers draw the same frames.
 
+`python3 Tests/VerifyApkAssets.py AndroidBuild/app/build/outputs/apk/debug/app-debug.apk` checks that the APK packages exactly the game data its `files.txt` lists, since first launch extracts only those files. CI runs it on every APK. In the Debug check build it first plants mixed-case names that the Android Gradle Plugin leaves out (`cvs/`, `Thumbs.DB`, `.DS_STORE`, `_tmp/` and so on), to confirm the manifest leaves out the same files.
+
 The developer smoke options are:
 
 | Option | Meaning |
