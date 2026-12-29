@@ -11,6 +11,7 @@
 /***************/
 
 #include "game.h"
+#include "smoke.h"
 
 
 /****************************/
@@ -255,6 +256,13 @@ void CalcFramesPerSecond(void)
 	if (performanceFrequency == 0)
 	{
 		performanceFrequency = SDL_GetPerformanceFrequency();
+	}
+
+	if (Smoke_IsActive())								// smoke runs step at a fixed rate so frames are reproducible
+	{
+		gFramesPerSecond = SMOKE_FIXED_FPS;
+		gFramesPerSecondFrac = 1.0f / gFramesPerSecond;
+		return;
 	}
 
 slow_down:

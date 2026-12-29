@@ -11,6 +11,7 @@
 /****************************/
 
 #include "game.h"
+#include "smoke.h"
 
 /****************************/
 /*    PROTOTYPES            */
@@ -744,11 +745,16 @@ do_anaglyph:
 
            /* SWAP THE BUFFS */
 
+	bool smokeDone = Smoke_OnFrameRendered(gGameWindowWidth, gGameWindowHeight);
+
 	SDL_GL_SwapWindow(gSDLWindow);					// end render loop
 
 
 	if (gGamePrefs.anaglyphMode != ANAGLYPH_OFF)
 		RestoreCamerasFromAnaglyph();
+
+	if (smokeDone)
+		CleanQuit();
 
 }
 

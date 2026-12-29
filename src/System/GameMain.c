@@ -10,6 +10,7 @@
 /****************************/
 
 #include "game.h"
+#include "smoke.h"
 
 /****************************/
 /*    PROTOTYPES            */
@@ -998,7 +999,7 @@ void GameMain(void)
 
 		unsigned long someLong;
 		GetDateTime(&someLong);
-		SetMyRandomSeed((uint32_t) someLong);
+		SetMyRandomSeed(Smoke_IsActive() ? SMOKE_RANDOM_SEED : (uint32_t) someLong);
 	}
 
 	SDL_HideCursor();
@@ -1008,6 +1009,25 @@ void GameMain(void)
 #if _DEBUG
 	gDebugMode = 1;
 #endif
+
+		/* DEVELOPER SMOKE RUN: SKIP STRAIGHT TO THE REQUESTED SCREEN */
+
+	if (Smoke_IsActive())
+	{
+		gSkipFluff = true;
+
+		if (gSmoke.target == kSmokeTarget_Level)
+		{
+			gLevelNum = gSmoke.levelNum;
+			PlayGame();
+		}
+		else
+		{
+			DoMainMenuScreen();
+		}
+
+		CleanQuit();			// the smoke run must quit from the renderer; reaching here means it didn't finish
+	}
 
 		/* SHOW LEGAL SCREEN */
 

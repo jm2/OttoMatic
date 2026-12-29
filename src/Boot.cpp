@@ -12,6 +12,7 @@
 extern "C"
 {
 	#include "game.h"
+	#include "smoke.h"
 
 	SDL_Window* gSDLWindow = nullptr;
 	FSSpec gDataSpec;
@@ -78,6 +79,15 @@ static void Boot(int argc, char** argv)
 	SDL_SetLogPriorities(SDL_LOG_PRIORITY_INFO);
 #endif
 
+	// Parse developer-only smoke test options
+	{
+		char smokeError[256] = "";
+		if (!Smoke_ParseCommandLine(argc, argv, smokeError, sizeof(smokeError)))
+		{
+			throw std::invalid_argument(smokeError);
+		}
+	}
+
 	// Start our "machine"
 	Pomme::Init();
 
@@ -87,6 +97,15 @@ static void Boot(int argc, char** argv)
 
 	// Load game prefs before starting
 	LoadPrefs();
+
+	if (Smoke_IsActive())
+	{
+		// Smoke runs must not depend on whatever the local prefs file says.
+		InitDefaultPrefs();
+		gGamePrefs.fullscreen = false;
+		gGamePrefs.vsync = false;
+		gGamePrefs.music = false;
+	}
 
 retryVideo:
 	// Initialize SDL video subsystem
@@ -183,6 +202,19 @@ int main(int argc, char** argv)
 #endif
 
 	Shutdown();
+
+	if (Smoke_IsActive())
+	{
+		if (success && Smoke_IsDone() && !gSmoke.dumpFailed)
+		{
+			SDL_Log("SMOKE: OK (%d frames)", gSmoke.framesDrawn);
+		}
+		else
+		{
+			SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SMOKE: FAILED after %d of %d frames", gSmoke.framesDrawn, gSmoke.frames);
+			success = false;
+		}
+	}
 
 	if (!success)
 	{

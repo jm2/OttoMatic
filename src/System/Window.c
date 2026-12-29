@@ -11,6 +11,7 @@
 /***************/
 
 #include "game.h"
+#include "smoke.h"
 
 /****************************/
 /*    PROTOTYPES            */
@@ -326,7 +327,7 @@ void SetFullscreenMode(bool enforceDisplayPref)
 		SDL_SetWindowFullscreen(gSDLWindow, 0);
 		SDL_SyncWindow(gSDLWindow);
 
-		if (enforceDisplayPref)
+		if (enforceDisplayPref && !Smoke_IsActive())	// smoke runs keep the fixed boot window size
 		{
 			MoveToPreferredDisplay();
 		}
