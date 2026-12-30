@@ -1,3 +1,5 @@
+// Altered for Otto Matic from SDL 3.4.12's android-project copy: only direct touchscreen
+// finger events are forwarded as SDL touch. See THIRD-PARTY-LICENSES.md.
 package org.libsdl.app;
 
 
