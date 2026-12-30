@@ -1,3 +1,5 @@
+// Altered for Otto Matic from SDL 3.4.12's android-project copy: a controller unplugged
+// while it is being added is skipped. See THIRD-PARTY-LICENSES.md.
 package org.libsdl.app;
 
 import java.util.ArrayList;
@@ -239,8 +241,7 @@ class SDLJoystickHandler {
                 if (joystick == null) {
                     InputDevice joystickDevice = InputDevice.getDevice(device_id);
                     if (joystickDevice == null) {
-                        // Disconnected since isDeviceSDLJoystick(); the next poll drops it.
-                        continue;
+                        continue; // unplugged since isDeviceSDLJoystick() looked it up
                     }
                     joystick = new SDLJoystick();
                     joystick.device_id = device_id;

@@ -1,3 +1,6 @@
+// Altered for Otto Matic from SDL 3.4.12's android-project copy: USB permission results
+// arrive on their own app-private receiver, the USB device map is only read under its lock,
+// and HID interfaces are deduplicated by their full ID. See THIRD-PARTY-LICENSES.md.
 package org.libsdl.app;
 
 import android.app.Activity;
@@ -22,6 +25,7 @@ import android.os.Looper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 
@@ -349,19 +353,22 @@ public class HIDDeviceManager {
         if (usbDevice == null) {
             return;
         }
-        // Every other mutation of mDevicesById, and the JNI lookups, hold this lock.
+        // Take the devices out under the lock that guards the map (initialization can be adding
+        // to it on the SDL thread), then shut them down outside it, as before.
+        List<HIDDevice> devices = new ArrayList<HIDDevice>();
         synchronized (this) {
-            List<Integer> devices = new ArrayList<Integer>();
             for (HIDDevice device : mDevicesById.values()) {
                 if (usbDevice.equals(device.getDevice())) {
-                    devices.add(device.getId());
+                    devices.add(device);
                 }
             }
-            for (int id : devices) {
-                HIDDevice device = mDevicesById.remove(id);
-                device.shutdown();
-                HIDDeviceDisconnected(id);
+            for (HIDDevice device : devices) {
+                mDevicesById.remove(device.getId());
             }
+        }
+        for (HIDDevice device : devices) {
+            device.shutdown();
+            HIDDeviceDisconnected(device.getId());
         }
     }
 
@@ -371,30 +378,38 @@ public class HIDDeviceManager {
             return;
         }
         permission_granted = permission_granted && mUsbManager.hasPermission(usbDevice);
-        for (HIDDevice device : mDevicesById.values()) {
-            if (usbDevice.equals(device.getDevice())) {
-                boolean opened = false;
-                if (permission_granted) {
-                    opened = device.open();
+        // Find the devices under the map's lock; open them outside it, as before.
+        List<HIDDevice> devices = new ArrayList<HIDDevice>();
+        synchronized (this) {
+            for (HIDDevice device : mDevicesById.values()) {
+                if (usbDevice.equals(device.getDevice())) {
+                    devices.add(device);
                 }
-                HIDDeviceOpenResult(device.getId(), opened);
             }
+        }
+        for (HIDDevice device : devices) {
+            boolean opened = false;
+            if (permission_granted) {
+                opened = device.open();
+            }
+            HIDDeviceOpenResult(device.getId(), opened);
         }
     }
 
     private void connectHIDDeviceUSB(UsbDevice usbDevice) {
         synchronized (this) {
-            int interface_mask = 0;
+            // A set rather than a bit mask: 1 << id wraps for IDs of 32 and up, so interface 32
+            // would be taken for a duplicate of interface 0.
+            HashSet<Integer> interface_ids = new HashSet<Integer>();
             for (int interface_index = 0; interface_index < usbDevice.getInterfaceCount(); interface_index++) {
                 UsbInterface usbInterface = usbDevice.getInterface(interface_index);
                 if (isHIDDeviceInterface(usbDevice, usbInterface)) {
                     // Check to see if we've already added this interface
                     // This happens with the Xbox Series X controller which has a duplicate interface 0, which is inactive
                     int interface_id = usbInterface.getId();
-                    if ((interface_mask & (1 << interface_id)) != 0) {
+                    if (!interface_ids.add(interface_id)) {
                         continue;
                     }
-                    interface_mask |= (1 << interface_id);
 
                     HIDDeviceUSB device = new HIDDeviceUSB(this, usbDevice, interface_index);
                     int id = device.getId();
