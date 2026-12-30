@@ -236,7 +236,12 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         mOperations = new LinkedList<GattOperation>();
         mHandler = new Handler(Looper.getMainLooper());
 
-        mGatt = connectGatt();
+        // Under the lock that isCurrentGatt() takes, so callbacks for this client wait until it
+        // is stored. The caller holds the HIDDeviceManager lock, which comes first, as in
+        // shutdown().
+        synchronized (mClientLock) {
+            mGatt = connectGatt();
+        }
         mHasEnabledNotifications = false;
         mHasSeenInputUpdate = false;
         // final HIDDeviceBLESteamController finalThis = this;
@@ -322,9 +327,14 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         gatt.close();
     }
 
-    // False for callbacks from a client that has been replaced or shut down.
+    // False for callbacks from a client that has been replaced or shut down. It takes the lock
+    // that the constructor and replaceGattClient() hold while they connect a client and store
+    // it, so a callback for a new client that arrives before connectGatt() has returned waits
+    // until the client is stored instead of being dropped. Callers hold neither lock.
     private boolean isCurrentGatt(BluetoothGatt gatt) {
-        return gatt != null && gatt == mGatt;
+        synchronized (mClientLock) {
+            return gatt != null && gatt == mGatt;
+        }
     }
 
     void reconnect() {
