@@ -47,6 +47,8 @@ SDL_Gamepad			*gSDLGamepad = NULL;
 static KeyState		gMouseButtonState[NUM_SUPPORTED_MOUSE_BUTTONS + 2];
 static KeyState		gRawKeyboardState[SDL_SCANCODE_COUNT];
 static bool			gKeyPressedThisFrame[SDL_SCANCODE_COUNT];	// latched key-downs, so a press and release within one frame still counts
+static bool			gAltEnterThisFrame = false;	// shortcuts come from each key-down's own modifiers, never from the latches
+static bool			gCmdQThisFrame = false;
 static KeyState		gNeedStates[NUM_CONTROL_NEEDS];
 
 char				gTextInput[64];
@@ -143,6 +145,9 @@ void UpdateInput(void)
 
 	int mouseWheelDelta = 0;
 
+	gAltEnterThisFrame = false;
+	gCmdQThisFrame = false;
+
 	SDL_PumpEvents();
 	SDL_Event event;
 	while (SDL_PollEvent(&event))
@@ -231,6 +236,13 @@ void UpdateInput(void)
 					// batch, which the keyboard state polled below would never show.
 					if (event.key.scancode > SDL_SCANCODE_UNKNOWN && event.key.scancode < SDL_SCANCODE_COUNT)
 						gKeyPressedThisFrame[event.key.scancode] = true;
+
+					// A modifier tapped and released earlier in the batch is latched too,
+					// so check the modifiers this key-down carried, not the latches.
+					if (event.key.scancode == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_ALT))
+						gAltEnterThisFrame = true;
+					if (event.key.key == SDLK_Q && (event.key.mod & SDL_KMOD_GUI))
+						gCmdQThisFrame = true;
 				}
 				break;
 
@@ -313,8 +325,7 @@ void UpdateInput(void)
 	// --------------------------------------------
 	// Parse Alt+Enter
 
-	if (GetNewKeyState(SDL_SCANCODE_RETURN)
-		&& (GetKeyState(SDL_SCANCODE_LALT) || GetKeyState(SDL_SCANCODE_RALT)))
+	if (gAltEnterThisFrame)
 	{
 		gGamePrefs.fullscreen = gGamePrefs.fullscreen ? 0 : 1;
 		SetFullscreenMode(false);
@@ -556,8 +567,7 @@ Boolean FlushMouseButtonPress(uint8_t sdlButton)
 Boolean IsCmdQPressed(void)
 {
 #if __APPLE__
-	return (GetKeyState(SDL_SCANCODE_LGUI) || GetKeyState(SDL_SCANCODE_RGUI))
-		&& GetNewKeyState(SDL_GetScancodeFromKey(SDLK_Q, NULL));
+	return gCmdQThisFrame;
 #else
 	// on non-mac systems, alt-f4 is handled by the system
 	return false;

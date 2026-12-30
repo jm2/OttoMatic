@@ -469,7 +469,12 @@ static void NavigateSettingEntriesMouseHover(void)
 {
 	// After a tap picked the row, a click must act on the row under the mouse
 	// pointer, so hit-test again on a click even if the mouse hasn't moved.
-	bool clickAfterTouch = gMenuRowFromTouch && GetNewMouseButtonState(SDL_BUTTON_LEFT);
+	// Every button that acts on the hovered row counts: left activates,
+	// right cycles a setting back, middle clears a binding.
+	bool clickAfterTouch = gMenuRowFromTouch
+		&& (GetNewMouseButtonState(SDL_BUTTON_LEFT)
+			|| GetNewMouseButtonState(SDL_BUTTON_RIGHT)
+			|| GetNewMouseButtonState(SDL_BUTTON_MIDDLE));
 	if (!gMouseMotionNow && !clickAfterTouch)
 		return;
 	gMenuRowFromTouch = false;

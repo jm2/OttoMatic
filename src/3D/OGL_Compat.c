@@ -1224,10 +1224,16 @@ static void PackLights(void)
 	gPackedLightSerial = gLightSerial;
 }
 
+// The alpha test compares 8-bit values, like the fixed-function hardware it emulates.
+static int QuantizeAlpha(GLfloat alpha)
+{
+	return (int) floorf(SDL_clamp(alpha, 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+
 static bool AlphaTestPasses(GLfloat alpha)
 {
-	int a8 = (int) floorf(SDL_clamp(alpha, 0.0f, 1.0f) * 255.0f + 0.5f);
-	int r8 = (int) floorf(SDL_clamp(gAlphaRef, 0.0f, 1.0f) * 255.0f + 0.5f);
+	int a8 = QuantizeAlpha(alpha);
+	int r8 = QuantizeAlpha(gAlphaRef);
 
 	switch (gAlphaFunc)
 	{
@@ -1299,6 +1305,12 @@ static bool AlphaTestCanDiscard(GLfloat minVertexAlpha, GLfloat maxVertexAlpha, 
 	switch (gAlphaFunc)
 	{
 		case GL_NOTEQUAL:
+		{
+			// Rejects exactly one value, which may lie strictly inside the range.
+			int r8 = QuantizeAlpha(gAlphaRef);
+			return r8 >= QuantizeAlpha(minA) && r8 <= QuantizeAlpha(maxA);
+		}
+
 		case GL_GREATER:
 		case GL_GEQUAL:
 			return !AlphaTestPasses(minA);

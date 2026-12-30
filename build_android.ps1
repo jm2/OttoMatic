@@ -419,6 +419,16 @@ if ($Run) {
             $EmulatorBin = $EmulatorCommand.Source
         }
 
+        # Emulators adb lists in any state (an offline one may be left from an earlier run).
+        function Get-ListedEmulatorSerials {
+            $Listed = Invoke-AdbPoll @("devices")
+            if (-not $Listed.Ok) {
+                return @()
+            }
+            @($Listed.Text -split "`n" | ForEach-Object { if ($_ -match '^(emulator-\d+)\s') { $Matches[1] } })
+        }
+        $EmulatorsBefore = @(Get-ListedEmulatorSerials)
+
         Write-Host "=== No running device found. Launching emulator: $AvdName ==="
         $EmulatorArgs = @("-avd", $AvdName, "-no-boot-anim", "-netdelay", "none", "-netspeed", "full")
         if ($HostIsWindows) {
@@ -429,35 +439,35 @@ if ($Run) {
         }
 
         Write-Host "Waiting for device and package manager..."
-        # Address the emulator by serial: if another device connects meanwhile,
-        # adb refuses commands that don't name a target.
-        $DeviceReady = $false
-        $EmulatorSerial = $null
-        for ($Attempt = 0; $Attempt -lt 180; $Attempt++) {
-            if (-not $EmulatorSerial) {
-                $Listed = Invoke-AdbPoll @("devices")
-                if ($Listed.Ok) {
-                    $EmulatorSerial = $Listed.Text -split "`n" |
-                        ForEach-Object { if ($_ -match '^(emulator-\d+)\s') { $Matches[1] } } |
-                        Select-Object -First 1
+        # Check every listed emulator on each poll, by serial: if another device connects
+        # meanwhile, adb refuses commands that don't name a target. Emulators that appeared
+        # after the launch go first. One listed before it counts only once it is fully up,
+        # since a stale entry can't be told apart from the new emulator reusing its port.
+        $ReadySerial = $null
+        for ($Attempt = 0; $Attempt -lt 180 -and -not $ReadySerial; $Attempt++) {
+            $Listed = @(Get-ListedEmulatorSerials)
+            $Candidates = @($Listed | Where-Object { $EmulatorsBefore -notcontains $_ }) +
+                @($Listed | Where-Object { $EmulatorsBefore -contains $_ })
+            foreach ($Serial in $Candidates) {
+                if ((Invoke-AdbPoll @("-s", $Serial, "get-state")).Text -ne "device") {
+                    continue
+                }
+                if ((Invoke-AdbPoll @("-s", $Serial, "shell", "getprop", "sys.boot_completed")).Text -ne "1") {
+                    continue
+                }
+                if ((Invoke-AdbPoll @("-s", $Serial, "shell", "cmd", "package", "list", "packages")).Ok) {
+                    $ReadySerial = $Serial
+                    break
                 }
             }
-            if ($EmulatorSerial) {
-                $DeviceState = Invoke-AdbPoll @("-s", $EmulatorSerial, "get-state")
-                $BootComplete = Invoke-AdbPoll @("-s", $EmulatorSerial, "shell", "getprop", "sys.boot_completed")
-                if ($DeviceState.Text -eq "device" -and $BootComplete.Text -eq "1") {
-                    if ((Invoke-AdbPoll @("-s", $EmulatorSerial, "shell", "cmd", "package", "list", "packages")).Ok) {
-                        $DeviceReady = $true
-                        break
-                    }
-                }
+            if (-not $ReadySerial) {
+                Start-Sleep -Seconds 1
             }
-            Start-Sleep -Seconds 1
         }
-        if (-not $DeviceReady) {
+        if (-not $ReadySerial) {
             throw "Emulator did not become ready within 180 seconds."
         }
-        Write-Host "Device connected and booted!"
+        Write-Host "Device $ReadySerial connected and booted!"
     }
     else {
         Write-Host "=== Device detected. Skipping emulator launch. ==="
