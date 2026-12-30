@@ -54,6 +54,9 @@ int	i;
 
 	for (i = 0; i < MAX_SPRITE_GROUPS; i++)
 	{
+		if (i == SPRITE_GROUP_TOUCH)				// persistent across screens; see DrawTouchControls
+			continue;
+
 		if (gSpriteGroupList[i])
 			DisposeSpriteGroup(i);
 	}

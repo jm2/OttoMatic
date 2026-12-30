@@ -10,6 +10,7 @@
 /****************************/
 
 #include "game.h"
+#include "smoke.h"
 
 /****************************/
 /*    PROTOTYPES            */
@@ -140,6 +141,11 @@ void InitDefaultPrefs(void)
 	gGamePrefs.anaglyphCalibrationBlue		= DEFAULT_ANAGLYPH_B;
 	gGamePrefs.doAnaglyphChannelBalancing	= true;
 	gGamePrefs.gamepadRumble				= true;
+	gGamePrefs.touchOverlayMode				= kTouchOverlayMode_Auto;
+	gGamePrefs.touchMoveLayout				= kTouchMoveLayout_FixedStick;
+	gGamePrefs.touchOpacity					= kTouchOpacity_Medium;
+	gGamePrefs.touchScale					= TouchControls_GetDefaultScale();
+	gGamePrefs.touchCameraSwipe				= true;
 
 	for (int i = 0; i < NUM_REMAPPABLE_NEEDS; i++)
 	{
@@ -290,7 +296,10 @@ static void PlayArea(void)
 
 			/* SEE IF PAUSED */
 
-		if (GetNewNeedState(kNeed_UIPause) || IsCmdQPressed())
+		// Consume a background-pause request even when a manual pause wins this
+		// frame, or it would reopen the pause menu right after Resume.
+		bool backgroundPause = ConsumePendingBackgroundPause();
+		if (GetNewNeedState(kNeed_UIPause) || IsCmdQPressed() || backgroundPause)
 		{
 			CaptureMouse(false);
 			DoPaused();
@@ -998,7 +1007,7 @@ void GameMain(void)
 
 		unsigned long someLong;
 		GetDateTime(&someLong);
-		SetMyRandomSeed((uint32_t) someLong);
+		SetMyRandomSeed(Smoke_IsActive() ? SMOKE_RANDOM_SEED : (uint32_t) someLong);
 	}
 
 	SDL_HideCursor();
@@ -1008,6 +1017,25 @@ void GameMain(void)
 #if _DEBUG
 	gDebugMode = 1;
 #endif
+
+		/* DEVELOPER SMOKE RUN: SKIP STRAIGHT TO THE REQUESTED SCREEN */
+
+	if (Smoke_IsActive())
+	{
+		gSkipFluff = true;
+
+		if (gSmoke.target == kSmokeTarget_Level)
+		{
+			gLevelNum = gSmoke.levelNum;
+			PlayGame();
+		}
+		else
+		{
+			DoMainMenuScreen();
+		}
+
+		CleanQuit();			// the smoke run must quit from the renderer; reaching here means it didn't finish
+	}
 
 		/* SHOW LEGAL SCREEN */
 

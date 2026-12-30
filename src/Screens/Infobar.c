@@ -83,6 +83,8 @@ static inline float AnchorBottom(float y);
 #define ALTHUMAN_X			AnchorRight(ALTHUMAN_SPACING*0.75f)
 #define ALTHUMAN_Y			AnchorBottom(-3)
 
+#define TOUCHHUMAN_Y		AnchorTop(150)		// row under the fuel gauge while the touch thumb cluster owns the lower right
+
 #define	HELP_Y				AnchorBottom(60)
 
 
@@ -635,8 +637,11 @@ static const float scales[NUM_HUMAN_TYPES] =
 };
 
 
+	Boolean useTouchPlacement = IsTouchGameplayOverlayVisible();
+
 	Boolean useAltPlacement
-		= gGamePrefs.uiCentering
+		= !useTouchPlacement
+		&& gGamePrefs.uiCentering
 		&& (fabsf(gUIAnchors.right - g2DLogicalWidth/GetUIScale()) > 15);
 
 
@@ -659,7 +664,14 @@ static const float scales[NUM_HUMAN_TYPES] =
 		float y;
 		float mugshotY;
 
-		if (!useAltPlacement)
+		if (useTouchPlacement)
+		{
+			y = TOUCHHUMAN_Y;
+			x = ALTHUMAN_X - ALTHUMAN_SPACING * i + gHumanOffsetX[i];	// slides in from the right edge
+			mugshotY = y - HUMAN_SCALE * .65f;
+			DrawInfobarSprite_Centered(x, y, HUMAN_SCALE * 3.0f, INFOBAR_SObjType_HumanFrame2);
+		}
+		else if (!useAltPlacement)
 		{
 			x = HUMAN_X + gHumanOffsetX[i];
 			y = HUMAN_Y + HUMAN_SPACING * i;

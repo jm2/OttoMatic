@@ -11,6 +11,11 @@
 /****************************/
 
 #include "game.h"
+#include "smoke.h"
+#if defined(OTTO_IOS_ANGLE)
+#include "ogl_context_ios_angle.h"
+extern int gCurrentAntialiasingLevel;				// Boot.cpp
+#endif
 
 /****************************/
 /*    PROTOTYPES            */
@@ -26,6 +31,7 @@ static void OGL_CreateLights(OGLLightDefType *lightDefPtr);
 static void ColorBalanceRGBForAnaglyph(uint32_t *rr, uint32_t *gg, uint32_t *bb);
 static void	ConvertTextureToGrey(void *imageMemory, short width, short height, GLint srcFormat, GLint dataType);
 static void	ConvertTextureToColorAnaglyph(void *imageMemory, short width, short height, GLint srcFormat, GLint dataType);
+static uint8_t* ConvertTextureToRGBA8(const void* imageMemory, int width, int height, GLint srcFormat, GLint destFormat, GLint dataType, bool* outOpaque);
 
 
 /****************************/
@@ -47,6 +53,7 @@ uint8_t					gAnaglyphGreyTable[255];
 
 
 SDL_GLContext	gAGLContext = nil;
+static bool		gDrawContextExists = false;		// true while a GL/EGL context exists
 
 
 OGLMatrix4x4	gViewToFrustumMatrix,gWorldToViewMatrix,gWorldToFrustumMatrix;
@@ -120,6 +127,74 @@ void OGL_Boot(void)
 void OGL_Shutdown(void)
 {
 	OGL_DisposeDrawContext();
+}
+
+
+/******************** OGL CONTEXT HELPERS *****************/
+//
+// iOS renders through ANGLE's EGL context on a CAMetalLayer; every other
+// platform uses SDL's GL context. These keep the rest of the game agnostic.
+//
+
+static bool OGL_MakeContextCurrent(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	return OGL_Context_ANGLE_MakeCurrent();
+#else
+	return SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);
+#endif
+}
+
+void OGL_SwapWindow(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	OGL_Context_ANGLE_SwapWindow();
+#else
+	SDL_GL_SwapWindow(gSDLWindow);
+#endif
+}
+
+void OGL_SetSwapInterval(int interval)
+{
+#if defined(__IOS__) || defined(__TVOS__) || defined(__ANDROID__)
+	interval = 1;		// mobile always paces to the display (no tearing, less battery)
+#endif
+
+#if defined(OTTO_IOS_ANGLE)
+	OGL_Context_ANGLE_SetSwapInterval(interval);
+#else
+	SDL_GL_SetSwapInterval(interval);
+#endif
+}
+
+bool OGL_IsRenderingSuspended(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	return OGL_Context_ANGLE_IsBackgrounded();
+#else
+	return false;
+#endif
+}
+
+void OGL_OnAppWillEnterBackground(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	OGL_Context_ANGLE_WillEnterBackground();
+#elif defined(__ANDROID__)
+	// Lifecycle events arrive on Android's UI thread, which doesn't own the GL
+	// context. SDL parks the game thread on its own while the app is paused.
+#else
+	// Flush queued GL work before the OS suspends GPU access.
+	if (gDrawContextExists && OGL_MakeContextCurrent())
+		glFinish();
+#endif
+}
+
+void OGL_OnAppDidEnterForeground(void)
+{
+#if defined(OTTO_IOS_ANGLE)
+	OGL_Context_ANGLE_DidEnterForeground();
+#endif
 }
 
 
@@ -202,7 +277,7 @@ void OGL_SetupWindow(OGLSetupInputType *setupDefPtr)
 	OGL_CreateLights(&setupDefPtr->lights);
 	OGL_CheckError();
 
-	SDL_GL_SetSwapInterval((signed char) gGamePrefs.vsync);
+	OGL_SetSwapInterval((signed char) gGamePrefs.vsync);
 
 
 
@@ -253,28 +328,45 @@ void OGL_DisposeWindowSetup(void)
 
 static void OGL_CreateDrawContext(void)
 {
-	GAME_ASSERT_MESSAGE(!gAGLContext, "GL context already exists");
+	GAME_ASSERT_MESSAGE(!gDrawContextExists, "GL context already exists");
 	GAME_ASSERT_MESSAGE(gSDLWindow, "Window must be created before the DC!");
 
+#if defined(OTTO_IOS_ANGLE)
+			/* CREATE ANGLE (METAL) CONTEXT */
+
+	if (!OGL_Context_ANGLE_Create(gSDLWindow, &gCurrentAntialiasingLevel))
+		DoFatalAlert("Failed to initialize ANGLE (Metal) OpenGL ES 3.0 context.");
+	gGamePrefs.antialiasingLevel = gCurrentAntialiasingLevel;
+#else
 			/* CREATE AGL CONTEXT & ATTACH TO WINDOW */
 
 	gAGLContext = SDL_GL_CreateContext(gSDLWindow);
 	GAME_ASSERT_MESSAGE(gAGLContext, SDL_GetError());
 	GAME_ASSERT(glGetError() == GL_NO_ERROR);
+#endif
+	gDrawContextExists = true;
 
 			/* ACTIVATE CONTEXT */
 
-	bool didMakeCurrent = SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);
+	bool didMakeCurrent = OGL_MakeContextCurrent();
 	GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
 
 
-			/* GET OPENGL EXTENSIONS */
+			/* START THE FIXED-FUNCTION EMULATION LAYER */
 			//
-			// On Mac/Linux, we only need to do this once.
-			// But on Windows, we must do it whenever we create a draw context.
+			// This also loads the GL 3.3 entry points on Windows/Linux.
+			// It must be redone whenever we create a draw context.
 			//
 
-	OGL_InitFunctions();
+	if (!OGLC_Init())
+	{
+		DoFatalAlert("Couldn't initialize the renderer. Otto Matic requires %s.", OGLC_GetProfileName());
+	}
+
+	SDL_Log("OGL: Context ready: %s | %s | %s",
+			(const char*) glGetString(GL_VENDOR),
+			(const char*) glGetString(GL_RENDERER),
+			(const char*) glGetString(GL_VERSION));
 
 
 			/* SEE IF SUPPORT 1024x1024 TEXTURES */
@@ -294,14 +386,23 @@ static void OGL_CreateDrawContext(void)
 
 static void OGL_DisposeDrawContext(void)
 {
-	if (!gAGLContext)
+	if (!gDrawContextExists)
 	{
 		return;
 	}
 
+#if defined(OTTO_IOS_ANGLE)
+	if (OGL_Context_ANGLE_MakeCurrent())
+		OGLC_Shutdown();						// release shaders & buffers while the context is current
+	OGL_Context_ANGLE_Destroy();
+#else
+	if (SDL_GL_MakeCurrent(gSDLWindow, gAGLContext))
+		OGLC_Shutdown();						// release shaders & buffers while the context is current
 	SDL_GL_MakeCurrent(gSDLWindow, NULL);		// make context not current
 	SDL_GL_DestroyContext(gAGLContext);			// nuke context
+#endif
 	gAGLContext = nil;
+	gDrawContextExists = false;
 }
 
 
@@ -365,7 +466,7 @@ static void OGL_InitDrawContext(OGLViewDefType* viewDefPtr)
 	glClearColor(0,0,0, 1.0);
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glClear(GL_COLOR_BUFFER_BIT);
-	SDL_GL_SwapWindow(gSDLWindow);
+	OGL_SwapWindow();
 	glClear(GL_COLOR_BUFFER_BIT);
 	glClearColor(viewDefPtr->clearColor.r, viewDefPtr->clearColor.g, viewDefPtr->clearColor.b, 1.0);
 
@@ -501,7 +602,13 @@ void OGL_DrawScene(void (*drawRoutine)(void))
 	GAME_ASSERT(gGameViewInfoPtr);						// make sure it's legit
 	GAME_ASSERT(gGameViewInfoPtr->isActive);
 
-	bool didMakeCurrent = SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);		// make context active
+	if (OGL_IsRenderingSuspended())						// iOS: no GPU work while backgrounded
+	{
+		SDL_Delay(16);
+		return;
+	}
+
+	bool didMakeCurrent = OGL_MakeContextCurrent();		// make context active
 	GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
 
 
@@ -509,7 +616,7 @@ void OGL_DrawScene(void (*drawRoutine)(void))
 	{
 		glClearColor(0, 0, 0, 1);
 		glClear(GL_COLOR_BUFFER_BIT);
-		SDL_GL_SwapWindow(gSDLWindow);					// end render loop
+		OGL_SwapWindow();								// end render loop
 		return;
 	}
 
@@ -630,6 +737,17 @@ do_anaglyph:
 	}
 
 
+		/*************************/
+		/* TOUCH CONTROL OVERLAY */
+		/*************************/
+
+	if (IsTouchControlsVisible())
+	{
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);	// draw over both anaglyph passes in full color
+		DrawTouchControls();
+	}
+
+
 		/**************************/
 		/* SEE IF SHOW DEBUG INFO */
 		/**************************/
@@ -744,11 +862,16 @@ do_anaglyph:
 
            /* SWAP THE BUFFS */
 
-	SDL_GL_SwapWindow(gSDLWindow);					// end render loop
+	bool smokeDone = Smoke_OnFrameRendered(gGameWindowWidth, gGameWindowHeight);
+
+	OGL_SwapWindow();								// end render loop
 
 
 	if (gGamePrefs.anaglyphMode != ANAGLYPH_OFF)
 		RestoreCamerasFromAnaglyph();
+
+	if (smokeDone)
+		CleanQuit();
 
 }
 
@@ -780,6 +903,109 @@ int	t,b,l,r;
 #pragma mark -
 
 
+/***************** CONVERT TEXTURE TO RGBA8 **************************/
+//
+// Returns a new SDL_malloc'd buffer of width*height RGBA8 pixels.
+// If destFormat has no alpha channel, alpha is forced to 255 (as OpenGL does
+// when uploading to an RGB internal format).
+//
+
+static uint8_t* ConvertTextureToRGBA8(const void* imageMemory, int width, int height,
+									GLint srcFormat, GLint destFormat, GLint dataType, bool* outOpaque)
+{
+	const size_t numPixels = (size_t) width * (size_t) height;
+	uint8_t* out = (uint8_t*) SDL_malloc(numPixels * 4);
+	if (!out)
+		return NULL;
+
+	const bool bgr = (srcFormat == GL_BGRA || srcFormat == GL_BGR);
+	const bool keepAlpha = !(destFormat == GL_RGB || destFormat == GL_RGB5 || destFormat == GL_RGB8 || destFormat == 3);
+	uint8_t* dst = out;
+
+	switch (dataType)
+	{
+		case GL_UNSIGNED_SHORT_1_5_5_5_REV:					// native uint16: A1 R5 G5 B5 (for BGRA)
+		{
+			const uint16_t* src = (const uint16_t*) imageMemory;
+			for (size_t i = 0; i < numPixels; i++)
+			{
+				uint16_t pix = src[i];
+				uint8_t c0 = (pix >> 10) & 0x1f;			// 3rd component (R for BGRA)
+				uint8_t c1 = (pix >> 5) & 0x1f;
+				uint8_t c2 = pix & 0x1f;					// 1st component (B for BGRA)
+				uint8_t r = bgr ? c0 : c2;
+				uint8_t b = bgr ? c2 : c0;
+				dst[0] = (uint8_t) ((r << 3) | (r >> 2));
+				dst[1] = (uint8_t) ((c1 << 3) | (c1 >> 2));
+				dst[2] = (uint8_t) ((b << 3) | (b >> 2));
+				dst[3] = (pix & 0x8000) ? 0xFF : 0x00;
+				dst += 4;
+			}
+			break;
+		}
+
+		case GL_UNSIGNED_INT_8_8_8_8_REV:					// native uint32, 1st component in the low byte
+		case GL_UNSIGNED_INT_8_8_8_8:						// native uint32, 1st component in the high byte
+		{
+			const uint32_t* src = (const uint32_t*) imageMemory;
+			const bool rev = (dataType == GL_UNSIGNED_INT_8_8_8_8_REV);
+			for (size_t i = 0; i < numPixels; i++)
+			{
+				uint32_t pix = src[i];
+				uint8_t comp[4];
+				for (int c = 0; c < 4; c++)
+					comp[c] = rev ? (uint8_t) (pix >> (8 * c)) : (uint8_t) (pix >> (24 - 8 * c));
+				dst[0] = bgr ? comp[2] : comp[0];
+				dst[1] = comp[1];
+				dst[2] = bgr ? comp[0] : comp[2];
+				dst[3] = comp[3];
+				dst += 4;
+			}
+			break;
+		}
+
+		case GL_UNSIGNED_BYTE:
+		{
+			const uint8_t* src = (const uint8_t*) imageMemory;
+			const bool hasAlpha = (srcFormat == GL_RGBA || srcFormat == GL_BGRA);
+			const bool isRGBish = hasAlpha || srcFormat == GL_RGB || srcFormat == GL_BGR;
+			if (!isRGBish)
+			{
+				SDL_free(out);
+				return NULL;
+			}
+			const int bpp = hasAlpha ? 4 : 3;
+			for (size_t i = 0; i < numPixels; i++)
+			{
+				dst[0] = bgr ? src[2] : src[0];
+				dst[1] = src[1];
+				dst[2] = bgr ? src[0] : src[2];
+				dst[3] = hasAlpha ? src[3] : 0xFF;
+				src += bpp;
+				dst += 4;
+			}
+			break;
+		}
+
+		default:
+			SDL_free(out);
+			return NULL;
+	}
+
+	bool opaque = true;
+	for (size_t i = 0; i < numPixels; i++)
+	{
+		if (!keepAlpha)
+			out[i*4 + 3] = 0xFF;
+		else if (out[i*4 + 3] != 0xFF)
+			opaque = false;
+	}
+
+	*outOpaque = opaque;
+	return out;
+}
+
+
 /***************** OGL TEXTUREMAP LOAD **************************/
 
 GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
@@ -806,20 +1032,35 @@ GLuint	textureName;
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
+			/* CONVERT TO RGBA8 */
+			//
+			// OpenGL ES 3.0 (and Core profiles, portably) can't take the packed
+			// Mac formats the game data uses, so expand everything to RGBA8 here.
+			//
+
+	bool opaque = false;
+	uint8_t* rgba = ConvertTextureToRGBA8(imageMemory, width, height, srcFormat, destFormat, dataType, &opaque);
+	if (!rgba)
+		DoFatalAlert("OGL_TextureMap_Load: unsupported pixel format 0x%x/0x%x", srcFormat, dataType);
+
 	glTexImage2D(GL_TEXTURE_2D,
 				0,										// mipmap level
-				destFormat,								// format in OpenGL
+				GL_RGBA,								// format in OpenGL
 				width,									// width in pixels
 				height,									// height in pixels
 				0,										// border
-				srcFormat,								// what my format is
-				dataType,								// size of each r,g,b
-				imageMemory);							// pointer to the actual texture pixels
+				GL_RGBA,								// what my format is
+				GL_UNSIGNED_BYTE,						// size of each r,g,b
+				rgba);									// pointer to the actual texture pixels
+
+	SDL_free(rgba);
 
 			/* SEE IF RAN OUT OF MEMORY WHILE COPYING TO OPENGL */
 
 	if (OGL_CheckError())
 		DoFatalAlert("OGL_TextureMap_Load: glTexImage2D failed!");
+
+	OGLC_SetTextureOpaque(textureName, opaque);			// lets opaque draws skip the alpha-test shader
 
 
 				/* SET THIS TEXTURE AS CURRENTLY ACTIVE FOR DRAWING */

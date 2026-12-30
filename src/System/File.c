@@ -7,6 +7,9 @@
 
 
 #include "game.h"
+#if OTTO_USE_TVOS_STORAGE
+#include "tvos_storage.h"
+#endif
 #include <time.h>
 
 
@@ -47,7 +50,7 @@ static inline void Blit16(
 
 #define PREFS_HEADER_LENGTH 16
 #define PREFS_FILE_NAME ":OttoMatic:Preferences6"
-const char PREFS_HEADER_STRING[PREFS_HEADER_LENGTH+1] = "OttoMaticPrefs07";		// Bump this every time prefs struct changes -- note: this will reset user prefs
+const char PREFS_HEADER_STRING[PREFS_HEADER_LENGTH+1] = "OttoMaticPrefs08";		// Bump this every time prefs struct changes -- note: this will reset user prefs
 
 
 		/* PLAYFIELD HEADER */
@@ -450,6 +453,32 @@ SkeletonFile_AnimHeader_Type	*animHeaderPtr;
 // Load in standard preferences
 //
 
+/******************** SANITIZE PREFS **********************/
+//
+// A prefs file of the right size and version can still hold out-of-range
+// values (hand edits, disk corruption). Repair anything used as an index.
+//
+
+static void SanitizePrefs(void)
+{
+	if (gGamePrefs.language >= NUM_LANGUAGES)
+		gGamePrefs.language = LANGUAGE_ENGLISH;
+	if (gGamePrefs.uiScaleLevel >= NUM_UI_SCALE_LEVELS)
+		gGamePrefs.uiScaleLevel = DEFAULT_UI_SCALE_LEVEL;
+	if (gGamePrefs.mouseSensitivityLevel >= NUM_MOUSE_SENSITIVITY_LEVELS)
+		gGamePrefs.mouseSensitivityLevel = DEFAULT_MOUSE_SENSITIVITY_LEVEL;
+	if (gGamePrefs.touchOverlayMode >= NUM_TOUCH_OVERLAY_MODES)
+		gGamePrefs.touchOverlayMode = kTouchOverlayMode_Auto;
+	if (gGamePrefs.touchMoveLayout >= NUM_TOUCH_MOVE_LAYOUTS)
+		gGamePrefs.touchMoveLayout = kTouchMoveLayout_FixedStick;
+	if (gGamePrefs.touchOpacity >= NUM_TOUCH_OPACITY_LEVELS)
+		gGamePrefs.touchOpacity = kTouchOpacity_Medium;
+	if (gGamePrefs.touchScale >= NUM_TOUCH_SCALE_LEVELS)
+		gGamePrefs.touchScale = TouchControls_GetDefaultScale();
+	gGamePrefs.touchCameraSwipe = gGamePrefs.touchCameraSwipe ? true : false;
+}
+
+
 OSErr LoadPrefs(void)
 {
 OSErr		iErr;
@@ -460,6 +489,29 @@ char		header[PREFS_HEADER_LENGTH + 1];
 PrefsType	prefBuffer;
 
 	CheckPreferencesFolder();
+
+#if OTTO_USE_TVOS_STORAGE
+	switch (TVOS_LoadUserData(PREFS_FILE_NAME, header, PREFS_HEADER_LENGTH, &prefBuffer, sizeof(prefBuffer)))
+	{
+		case kTVOSStorage_OK:
+			if (0 == strncmp(header, PREFS_HEADER_STRING, PREFS_HEADER_LENGTH))
+			{
+				gGamePrefs = prefBuffer;
+				SanitizePrefs();
+				return noErr;
+			}
+			InitDefaultPrefs();
+			return badFileFormat;
+
+		case kTVOSStorage_NotFound:
+			InitDefaultPrefs();
+			return fnfErr;
+
+		default:
+			InitDefaultPrefs();
+			return badFileFormat;
+	}
+#endif
 
 				/*************/
 				/* READ FILE */
@@ -509,6 +561,7 @@ PrefsType	prefBuffer;
 			/* PREFS ARE OK */
 
 	gGamePrefs = prefBuffer;
+	SanitizePrefs();
 	return noErr;
 
 fileIsCorrupt:
@@ -530,6 +583,12 @@ short				refNum;
 long				count;
 
 	CheckPreferencesFolder();
+
+#if OTTO_USE_TVOS_STORAGE
+	if (kTVOSStorage_OK != TVOS_SaveUserData(PREFS_FILE_NAME, PREFS_HEADER_STRING, PREFS_HEADER_LENGTH, &gGamePrefs, sizeof(gGamePrefs)))
+		SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Couldn't save prefs");
+	return;
+#endif
 
 				/* CREATE BLANK FILE */
 
@@ -1614,6 +1673,15 @@ Str255			saveFilePath;
 
 	SDL_snprintf(saveFilePath, sizeof(saveFilePath), SAVE_PATH_FORMAT, saveSlot);
 
+#if OTTO_USE_TVOS_STORAGE
+	if (kTVOSStorage_OK != TVOS_SaveUserData(saveFilePath, NULL, 0, &saveData, sizeof(saveData)))
+	{
+		DoAlert("Couldn't write saved game file.");
+		return false;
+	}
+	return true;
+#endif
+
 	FSMakeFSSpec(gPrefsFolderVRefNum, gPrefsFolderDirID, saveFilePath, &spec);
 
 	err = FSpCreate(&spec, 'Otto', 'OSav', 0);
@@ -1658,6 +1726,15 @@ Str255			saveFilePath;
 
 	SDL_snprintf(saveFilePath, sizeof(saveFilePath), SAVE_PATH_FORMAT, saveSlot);
 
+#if OTTO_USE_TVOS_STORAGE
+	(void) spec;
+	(void) err;
+	(void) refNum;
+	if (kTVOSStorage_OK != TVOS_LoadUserData(saveFilePath, NULL, 0, saveData, sizeof(*saveData)))
+	{
+		return false;
+	}
+#else
 	FSMakeFSSpec(gPrefsFolderVRefNum, gPrefsFolderDirID, saveFilePath, &spec);
 	err = FSpOpenDF(&spec, fsRdPerm, &refNum);
 
@@ -1674,6 +1751,7 @@ Str255			saveFilePath;
 	{
 		return false;
 	}
+#endif
 
 	saveData->score		= SwizzleULong(&saveData->score);
 	saveData->realLevel	= SwizzleShort(&saveData->realLevel);

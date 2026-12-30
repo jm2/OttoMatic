@@ -1095,6 +1095,25 @@ OGLMatrix4x4	m;
 // returns true if user wants to start playing
 //
 
+// Direct touch on the Saturn: tap the selection's name to pick it,
+// or either side of the screen to spin the ring that way.
+enum { kSaturnTap_None, kSaturnTap_Left, kSaturnTap_Right, kSaturnTap_Select };
+
+static int ConsumeSaturnTouchTap(void)
+{
+	float tx, ty;
+	if (!ConsumeTouchMenuTap(&tx, &ty) || gHideIconString)
+		return kSaturnTap_None;
+
+	if (fabsf(ty - 180.0f) < 40.0f && fabsf(tx) < 220.0f)			// the icon string (see MakeIconString)
+		return kSaturnTap_Select;
+	if (tx < -g2DLogicalWidth / 6.0f)
+		return kSaturnTap_Left;
+	if (tx > g2DLogicalWidth / 6.0f)
+		return kSaturnTap_Right;
+	return kSaturnTap_None;
+}
+
 static Boolean DoMainMenuControl(void)
 {
 			/***************/
@@ -1103,9 +1122,11 @@ static Boolean DoMainMenuControl(void)
 
 	if (gSaturn)
 	{
+		const int touchTap = ConsumeSaturnTouchTap();
+
 			/* SPIN LEFT */
 
-		if (GetNewNeedState(kNeed_UILeft) || GetNewNeedState(kNeed_UINext))
+		if (GetNewNeedState(kNeed_UILeft) || GetNewNeedState(kNeed_UINext) || touchTap == kSaturnTap_Left)
 		{
 			PlayEffect(EFFECT_MENUCHANGE);
 			gTargetRot -= PI2 / (float)NUM_SELECTIONS;
@@ -1117,7 +1138,7 @@ static Boolean DoMainMenuControl(void)
 				/* SPIN RIGHT */
 
 		else
-		if (GetNewNeedState(kNeed_UIRight) || GetNewNeedState(kNeed_UIPrev))
+		if (GetNewNeedState(kNeed_UIRight) || GetNewNeedState(kNeed_UIPrev) || touchTap == kSaturnTap_Right)
 		{
 			PlayEffect(EFFECT_MENUCHANGE);
 			gTargetRot += PI2 / (float)NUM_SELECTIONS;
@@ -1129,7 +1150,7 @@ static Boolean DoMainMenuControl(void)
 
 				/* MAKE SELECTION */
 		else
-		if (GetNewNeedState(kNeed_UIConfirm) || GetNewNeedState(kNeed_UIStart))
+		if (GetNewNeedState(kNeed_UIConfirm) || GetNewNeedState(kNeed_UIStart) || touchTap == kSaturnTap_Select)
 		{
 			gHideIconString = true;
 

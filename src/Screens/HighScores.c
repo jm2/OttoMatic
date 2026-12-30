@@ -10,6 +10,9 @@
 /****************************/
 
 #include "game.h"
+#if OTTO_USE_TVOS_STORAGE
+#include "tvos_storage.h"
+#endif
 
 /****************************/
 /*    PROTOTYPES            */
@@ -763,6 +766,24 @@ short				refNum;
 FSSpec				file;
 long				count;
 
+#if OTTO_USE_TVOS_STORAGE
+	(void) iErr;
+	(void) refNum;
+	(void) file;
+	(void) count;
+	switch (TVOS_LoadUserData(gHighScoresFileName, NULL, 0, gHighScores, sizeof(gHighScores)))
+	{
+		case kTVOSStorage_OK:
+			break;
+		case kTVOSStorage_NotFound:
+			ClearHighScores();
+			break;
+		default:
+			TVOS_DeleteUserData(gHighScoresFileName);		// corrupt, so delete
+			SDL_memset(gHighScores, 0, sizeof(gHighScores));
+			break;
+	}
+#else
 				/* OPEN FILE */
 
 	FSMakeFSSpec(gPrefsFolderVRefNum, gPrefsFolderDirID, gHighScoresFileName, &file);
@@ -784,6 +805,7 @@ long				count;
 		}
 		FSClose(refNum);
 	}
+#endif
 
 	// Sanitize scores
 	for (int i = 0; i < NUM_SCORES; i++)
@@ -801,6 +823,16 @@ FSSpec				file;
 OSErr				iErr;
 short				refNum;
 long				count;
+
+#if OTTO_USE_TVOS_STORAGE
+	(void) file;
+	(void) iErr;
+	(void) refNum;
+	(void) count;
+	if (kTVOSStorage_OK != TVOS_SaveUserData(gHighScoresFileName, NULL, 0, gHighScores, sizeof(gHighScores)))
+		DoAlert("Unable to Save High Scores file!");
+	return;
+#endif
 
 				/* CREATE BLANK FILE */
 

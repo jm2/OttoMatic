@@ -86,4 +86,5 @@ int StartMenu(
 		void (*updateRoutine)(void),
 		void (*backgroundDrawRoutine)(void));
 void LayoutCurrentMenuAgain(void);
+bool IsMenuActive(void);
 void MenuCallback_Back(void);

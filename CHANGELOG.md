@@ -1,9 +1,15 @@
 # Otto Matic changelog
 
-## **4.0.2** (NOT RELEASED YET)
+## **4.1.0** (NOT RELEASED YET)
 
+New platforms:
+- Android (phones, tablets, Chromebooks and Android TV), iOS/iPadOS and tvOS
+- Touch controls, styled after the game's brass-and-glass infobar. They appear when you touch the screen, on phones, tablets and touchscreen PCs alike, and hide again when you use a keyboard, mouse or gamepad. Choose a fixed stick, a floating stick or arrows for movement, drag on the screen to swivel the camera, and tap menu items directly. See Settings > Touch controls.
+
+Under the hood:
 - Ported to SDL 3
-- **NOTE:** The Mac version now requires macOS 10.13.
+- Renders with OpenGL 3.3 Core (4.1 on macOS) or OpenGL ES 3.0 (ANGLE on Metal on iOS)
+- **NOTE:** The Mac version now requires macOS 12 (Monterey) or later.
 
 ## **4.0.1** (Jan 2023)
 

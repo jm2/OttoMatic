@@ -4,6 +4,7 @@
 
 #include "game.h"
 #include "mousesmoothing.h"
+#include "smoke.h"
 
 
 /***************/
@@ -45,6 +46,9 @@ SDL_Gamepad			*gSDLGamepad = NULL;
 
 static KeyState		gMouseButtonState[NUM_SUPPORTED_MOUSE_BUTTONS + 2];
 static KeyState		gRawKeyboardState[SDL_SCANCODE_COUNT];
+static bool			gKeyPressedThisFrame[SDL_SCANCODE_COUNT];	// latched key-downs, so a press and release within one frame still counts
+static bool			gAltEnterThisFrame = false;	// shortcuts come from each key-down's own modifiers, never from the latches
+static bool			gCmdQThisFrame = false;
 static KeyState		gNeedStates[NUM_CONTROL_NEEDS];
 
 char				gTextInput[64];
@@ -54,6 +58,22 @@ Boolean				gMouseMotionNow = false;
 
 OGLVector2D			gCameraControlDelta;
 
+// Touch overlay (direct touchscreens only). Hidden on boot on every platform;
+// shown by a touch, hidden again the moment a keyboard, mouse or gamepad is used.
+static TouchControllerState	gTouchState;
+static TouchLayout			gTouchLayout;
+static bool					gTouchLayoutValid = false;
+static float				gTouchLayoutLastW = 0;
+static float				gTouchLayoutLastH = 0;
+static TouchSafeInsets		gTouchLayoutLastInsets;
+static TouchContext			gTouchLayoutLastContext = kTouchContext_Menu;
+static TouchConfig			gTouchLayoutLastConfig;
+static bool					gBackgroundPausePending = false;
+static SDL_AtomicInt		gAppWentToBackground;		// set by the lifecycle watch, which may run on another thread
+
+// Half a turn of camera swivel per 360 logical units of swipe (3/4 of the screen height).
+#define kTouchCameraRadiansPerUnit	(PI / 360.0f)
+
 
 
 /**********************/
@@ -61,6 +81,12 @@ OGLVector2D			gCameraControlDelta;
 /**********************/
 
 static OGLVector2D GetThumbStickVector(bool rightStick);
+static void RefreshTouchLayout(void);
+static void PruneGhostTouchFingers(void);
+static void HandleTouchEvent(const SDL_Event* event);
+static void ComputeTouchNeeds(bool touchNeeds[NUM_CONTROL_NEEDS]);
+static TouchConfig GetCurrentTouchConfig(void);
+static void ProcessLifecycleFlags(void);
 
 static inline void UpdateKeyState(KeyState* state, bool downNow)
 {
@@ -89,6 +115,14 @@ static inline void UpdateKeyState(KeyState* state, bool downNow)
 
 void InitInput(void)
 {
+	// Statics outlive an SDL session on Android (main() can re-run in the same
+	// process), so start from a clean slate.
+	TouchControls_Reset(&gTouchState);
+	gTouchLayoutValid = false;
+	gBackgroundPausePending = false;
+
+	InstallInputEventWatch();
+
 	// Open a connected gamepad on startup.
 	TryOpenGamepad(true);
 }
@@ -98,6 +132,10 @@ void UpdateInput(void)
 	gTextInput[0] = '\0';
 	gMouseMotionNow = false;
 	gEatMouse = false;
+	gTouchState.freshTapPending = false;
+	gTouchState.pointerTapPending = false;
+
+	RefreshTouchLayout();					// keep the layout fresh for this frame's hit tests
 
 			/**********************/
 			/* DO SDL MAINTENANCE */
@@ -106,6 +144,9 @@ void UpdateInput(void)
 	MouseSmoothing_StartFrame();
 
 	int mouseWheelDelta = 0;
+
+	gAltEnterThisFrame = false;
+	gCmdQThisFrame = false;
 
 	SDL_PumpEvents();
 	SDL_Event event;
@@ -119,13 +160,32 @@ void UpdateInput(void)
 				return;
 
 			case SDL_EVENT_WINDOW_RESIZED:
-				// QD3D_OnWindowResized(event.window.data1, event.window.data2);
+			case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+			case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
+				gTouchLayoutValid = false;
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
 				// On Mac, always restore system mouse accel if cmd-tabbing away from the game
 				SetMacLinearMouse(0);
 				gEatMouse = true;
+				TouchControls_ClearFingers(&gTouchState);		// no stuck buttons across focus loss
+				break;
+
+			case SDL_EVENT_WINDOW_MINIMIZED:
+				TouchControls_ClearFingers(&gTouchState);
+				break;
+
+			case SDL_EVENT_FINGER_DOWN:
+			case SDL_EVENT_FINGER_MOTION:
+			case SDL_EVENT_FINGER_UP:
+			case SDL_EVENT_FINGER_CANCELED:
+				HandleTouchEvent(&event);
+				break;
+
+			case SDL_EVENT_MOUSE_BUTTON_DOWN:
+				if (event.button.which != SDL_TOUCH_MOUSEID)
+					HideTouchControls();
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -140,6 +200,8 @@ void UpdateInput(void)
 				break;
 
 			case SDL_EVENT_MOUSE_MOTION:
+				if (event.motion.which != SDL_TOUCH_MOUSEID)
+					TouchControls_HandleMouseMotion(&gTouchState, event.motion.xrel, event.motion.yrel);
 				if (!gEatMouse)
 				{
 					gMouseMotionNow = true;
@@ -148,6 +210,8 @@ void UpdateInput(void)
 				break;
 
 			case SDL_EVENT_MOUSE_WHEEL:
+				if (event.wheel.which != SDL_TOUCH_MOUSEID)
+					HideTouchControls();
 				if (!gEatMouse)
 				{
 					mouseWheelDelta += event.wheel.y;
@@ -165,14 +229,54 @@ void UpdateInput(void)
 
 			case SDL_EVENT_KEY_DOWN:
 				gUserPrefersGamepad = false;
+				if (!event.key.repeat)			// a held key's auto-repeat isn't a new intent
+				{
+					HideTouchControls();
+					// Android IMEs send backspace as a key-down and key-up in the same
+					// batch, which the keyboard state polled below would never show.
+					if (event.key.scancode > SDL_SCANCODE_UNKNOWN && event.key.scancode < SDL_SCANCODE_COUNT)
+						gKeyPressedThisFrame[event.key.scancode] = true;
+
+					// A modifier tapped and released earlier in the batch is latched too,
+					// so check the modifiers this key-down carried, not the latches.
+					if (event.key.scancode == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_ALT))
+						gAltEnterThisFrame = true;
+					if (event.key.key == SDLK_Q && (event.key.mod & SDL_KMOD_GUI))
+						gCmdQThisFrame = true;
+				}
 				break;
 
 			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+			case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+				gUserPrefersGamepad = true;
+				HideTouchControls();
+				break;
+
 			case SDL_EVENT_GAMEPAD_BUTTON_UP:
 				gUserPrefersGamepad = true;
 				break;
+
+			case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+				if (SDL_abs(event.gaxis.value) > 4000)
+					HideTouchControls();
+				break;
 		}
 	}
+
+	ProcessLifecycleFlags();
+
+	// --------------------------------------------
+	// Evaluate the touch overlay for this frame
+
+	RefreshTouchLayout();
+	PruneGhostTouchFingers();
+	{
+		TouchConfig touchConfig = GetCurrentTouchConfig();
+		TouchControls_Evaluate(&gTouchState, &touchConfig, &gTouchLayout);
+	}
+
+	bool touchNeeds[NUM_CONTROL_NEEDS];
+	ComputeTouchNeeds(touchNeeds);
 
 	// --------------------------------------------
 	// Refresh the state of each individual mouse button,
@@ -209,18 +313,19 @@ void UpdateInput(void)
 		int minNumKeys = numkeys < SDL_SCANCODE_COUNT ? numkeys : SDL_SCANCODE_COUNT;
 
 		for (int i = 0; i < minNumKeys; i++)
-			UpdateKeyState(&gRawKeyboardState[i], keystate[i]);
+			UpdateKeyState(&gRawKeyboardState[i], keystate[i] || gKeyPressedThisFrame[i]);
 
 		// fill out the rest
 		for (int i = minNumKeys; i < SDL_SCANCODE_COUNT; i++)
-			UpdateKeyState(&gRawKeyboardState[i], false);
+			UpdateKeyState(&gRawKeyboardState[i], gKeyPressedThisFrame[i]);
+
+		SDL_memset(gKeyPressedThisFrame, 0, sizeof(gKeyPressedThisFrame));
 	}
 
 	// --------------------------------------------
 	// Parse Alt+Enter
 
-	if (GetNewKeyState(SDL_SCANCODE_RETURN)
-		&& (GetKeyState(SDL_SCANCODE_LALT) || GetKeyState(SDL_SCANCODE_RALT)))
+	if (gAltEnterThisFrame)
 	{
 		gGamePrefs.fullscreen = gGamePrefs.fullscreen ? 0 : 1;
 		SetFullscreenMode(false);
@@ -242,6 +347,8 @@ void UpdateInput(void)
 				downNow |= gRawKeyboardState[kb->key[j]] & KEYSTATE_ACTIVE_BIT;
 
 		downNow |= gMouseButtonState[kb->mouseButton] & KEYSTATE_ACTIVE_BIT;
+
+		downNow |= touchNeeds[i];
 
 		if (gSDLGamepad)
 		{
@@ -295,6 +402,17 @@ void UpdateInput(void)
 			gPlayerInfo.analogControlX = thumbVec.x;
 			gPlayerInfo.analogControlZ = thumbVec.y;
 		}
+	}
+
+			/* THEN THE TOUCH STICK OR ARROWS */
+
+	const bool touchGameplay = IsTouchControlsVisible() && gTouchLayout.context == kTouchContext_Gameplay;
+
+	if (touchGameplay
+		&& (gTouchState.output.moveX != 0 || gTouchState.output.moveY != 0))
+	{
+		gPlayerInfo.analogControlX = gTouchState.output.moveX;
+		gPlayerInfo.analogControlZ = gTouchState.output.moveY;
 	}
 
 			/* NEXT CHECK THE DIGITAL KEYS */
@@ -357,6 +475,16 @@ void UpdateInput(void)
 	if (!gGamePrefs.mouseControlsOtto)
 		gCameraControlDelta.x -= mdx * mouseSensitivityFrac * 0.04f;
 
+	if (touchGameplay && gTouchState.output.cameraSwipeDX != 0)
+	{
+		// The camera turns by delta * fps * rate each frame (see Camera.c), so divide
+		// those out to make the swivel follow the finger exactly, at any frame rate.
+		float fps = gFramesPerSecondFrac > 0.001f ? gFramesPerSecondFrac : (1.0f / 60.0f);
+		float rate = gGamePrefs.snappyCameraControl ? 2.5f : PI;
+		float radians = gTouchState.output.cameraSwipeDX * kTouchCameraRadiansPerUnit;
+		gCameraControlDelta.x -= radians / (fps * rate);			// same sense as swinging with the mouse
+	}
+
 
 	// --------------------------------------------
 
@@ -405,7 +533,8 @@ Boolean UserWantsOut(void)
 	return GetNewNeedState(kNeed_UIConfirm)
 		|| GetNewNeedState(kNeed_UIBack)
 		|| GetNewNeedState(kNeed_UIStart)
-		|| FlushMouseButtonPress(SDL_BUTTON_LEFT);
+		|| FlushMouseButtonPress(SDL_BUTTON_LEFT)
+		|| TouchControls_ConsumeFreshTap(&gTouchState);		// a tap anywhere dismisses splash and info screens
 }
 
 Boolean GetNeedState(int needID)
@@ -420,6 +549,12 @@ Boolean GetNewNeedState(int needID)
 	return gNeedStates[needID] == KEYSTATE_PRESSED;
 }
 
+Boolean GetNewMouseButtonState(uint8_t sdlButton)
+{
+	GAME_ASSERT(sdlButton < NUM_SUPPORTED_MOUSE_BUTTONS);
+	return KEYSTATE_PRESSED == gMouseButtonState[sdlButton];
+}
+
 Boolean FlushMouseButtonPress(uint8_t sdlButton)
 {
 	GAME_ASSERT(sdlButton < NUM_SUPPORTED_MOUSE_BUTTONS);
@@ -432,8 +567,7 @@ Boolean FlushMouseButtonPress(uint8_t sdlButton)
 Boolean IsCmdQPressed(void)
 {
 #if __APPLE__
-	return (GetKeyState(SDL_SCANCODE_LGUI) || GetKeyState(SDL_SCANCODE_RGUI))
-		&& GetNewKeyState(SDL_GetScancodeFromKey(SDLK_Q, NULL));
+	return gCmdQThisFrame;
 #else
 	// on non-mac systems, alt-f4 is handled by the system
 	return false;
@@ -600,4 +734,475 @@ static OGLVector2D GetThumbStickVector(bool rightStick)
 
 		return (OGLVector2D) { cosf(angle) * magnitude, sinf(angle) * magnitude };
 	}
+}
+
+
+#pragma mark -
+
+/****************************** TOUCH CONTROLS ********************************/
+
+// Smoke runs can force the overlay on to render it without a touchscreen:
+// OTTO_SMOKE_TOUCH_PREVIEW = stick | floating | arrows | menu
+static const char* GetSmokeTouchPreview(void)
+{
+	static bool checked = false;
+	static const char* preview = NULL;
+	if (!checked)
+	{
+		checked = true;
+		if (Smoke_IsActive())
+		{
+			const char* env = SDL_getenv("OTTO_SMOKE_TOUCH_PREVIEW");
+			preview = (env && env[0]) ? env : NULL;
+		}
+	}
+	return preview;
+}
+
+static TouchConfig GetCurrentTouchConfig(void)
+{
+	TouchConfig cfg =
+	{
+		.overlayMode	= gGamePrefs.touchOverlayMode,
+		.moveLayout		= gGamePrefs.touchMoveLayout,
+		.opacity		= gGamePrefs.touchOpacity,
+		.scale			= gGamePrefs.touchScale,
+		.cameraSwipe	= gGamePrefs.touchCameraSwipe,
+	};
+
+	const char* preview = GetSmokeTouchPreview();
+	if (preview)
+	{
+		cfg.overlayMode = kTouchOverlayMode_Auto;
+		if (0 == SDL_strcmp(preview, "floating"))
+			cfg.moveLayout = kTouchMoveLayout_FloatingStick;
+		else if (0 == SDL_strcmp(preview, "arrows"))
+			cfg.moveLayout = kTouchMoveLayout_DPad;
+		else if (0 == SDL_strcmp(preview, "stick"))
+			cfg.moveLayout = kTouchMoveLayout_FixedStick;
+	}
+
+	return cfg;
+}
+
+static TouchContext GetCurrentTouchContext(void)
+{
+	const char* preview = GetSmokeTouchPreview();
+	if (preview && 0 == SDL_strcmp(preview, "menu"))
+		return kTouchContext_Menu;
+
+	if (gIsInGame && !gGamePaused && !IsMenuActive())
+		return kTouchContext_Gameplay;
+
+	return kTouchContext_Menu;
+}
+
+static TouchSafeInsets GetTouchSafeInsets(void)
+{
+	TouchSafeInsets insets = {0};
+	if (!gSDLWindow)
+		return insets;
+
+	int winW = 0;
+	int winH = 0;
+	SDL_Rect safe = {0};
+	if (SDL_GetWindowSize(gSDLWindow, &winW, &winH) && winW > 0 && winH > 0
+		&& SDL_GetWindowSafeArea(gSDLWindow, &safe) && safe.w > 0 && safe.h > 0)
+	{
+		insets.left		= (float) safe.x / winW;
+		insets.top		= (float) safe.y / winH;
+		insets.right	= (float) (winW - (safe.x + safe.w)) / winW;
+		insets.bottom	= (float) (winH - (safe.y + safe.h)) / winH;
+	}
+	return insets;
+}
+
+static void RefreshTouchLayout(void)
+{
+	float lw = g2DLogicalWidth;
+	float lh = g2DLogicalHeight;
+	TouchSafeInsets insets = GetTouchSafeInsets();
+	TouchContext context = GetCurrentTouchContext();
+	TouchConfig cfg = GetCurrentTouchConfig();
+
+	if (gTouchLayoutValid
+		&& lw == gTouchLayoutLastW
+		&& lh == gTouchLayoutLastH
+		&& 0 == SDL_memcmp(&insets, &gTouchLayoutLastInsets, sizeof(insets))
+		&& context == gTouchLayoutLastContext
+		&& cfg.overlayMode == gTouchLayoutLastConfig.overlayMode
+		&& cfg.moveLayout == gTouchLayoutLastConfig.moveLayout
+		&& cfg.opacity == gTouchLayoutLastConfig.opacity
+		&& cfg.scale == gTouchLayoutLastConfig.scale
+		&& cfg.cameraSwipe == gTouchLayoutLastConfig.cameraSwipe)
+	{
+		return;
+	}
+
+	TouchControls_ComputeLayout(lw, lh, &insets, context, &cfg, &gTouchLayout);
+	gTouchLayoutLastW = lw;
+	gTouchLayoutLastH = lh;
+	gTouchLayoutLastInsets = insets;
+	gTouchLayoutLastContext = context;
+	gTouchLayoutLastConfig = cfg;
+	gTouchLayoutValid = true;
+}
+
+Boolean IsTouchControlsVisible(void)
+{
+#if defined(__TVOS__)
+	return false;					// the Siri Remote is an indirect touch surface
+#else
+	if (GetSmokeTouchPreview())
+		return true;
+
+	if (gGamePrefs.touchOverlayMode == kTouchOverlayMode_Off
+		&& GetCurrentTouchContext() != kTouchContext_Menu)
+	{
+		return false;
+	}
+
+	return gTouchState.visible;
+#endif
+}
+
+Boolean IsTouchGameplayOverlayVisible(void)
+{
+	return IsTouchControlsVisible() && GetCurrentTouchContext() == kTouchContext_Gameplay;
+}
+
+void HideTouchControls(void)
+{
+	TouchControls_Hide(&gTouchState);
+}
+
+Boolean ConsumeTouchMenuTap(float* x, float* y)
+{
+	return TouchControls_ConsumePointerTap(&gTouchState, x, y);
+}
+
+Boolean ConsumePendingBackgroundPause(void)
+{
+	if (!gBackgroundPausePending)
+		return false;
+	gBackgroundPausePending = false;
+	return true;
+}
+
+static void HandleTouchEvent(const SDL_Event* event)
+{
+#if defined(__TVOS__)
+	(void) event;
+#else
+	SDL_TouchID touchID = event->tfinger.touchID;
+
+	// A resize or safe-area change earlier in this batch invalidates the layout;
+	// rebuild it so this touch is hit-tested (and can become a menu tap) now.
+	if (!gTouchLayoutValid)
+		RefreshTouchLayout();
+
+	switch (event->type)
+	{
+		case SDL_EVENT_FINGER_DOWN:
+		{
+			SDL_TouchDeviceType type = SDL_GetTouchDeviceType(touchID);
+			const char* name = SDL_GetTouchDeviceName(touchID);
+			TouchConfig cfg = GetCurrentTouchConfig();
+			bool wasVisible = gTouchState.visible;
+
+			if (TouchControls_HandleFingerDown(&gTouchState, &cfg, gTouchLayoutValid ? &gTouchLayout : NULL,
+											   touchID, type, name, event->tfinger.fingerID,
+											   event->tfinger.x, event->tfinger.y))
+			{
+				gUserPrefersGamepad = false;
+				if (!wasVisible)
+					SDL_Log("Touch overlay shown: touchID=%llu type=%d name='%s'", (unsigned long long) touchID, (int) type, name ? name : "");
+			}
+			else
+			{
+				static SDL_TouchID lastRejected = 0;
+				if (touchID != lastRejected)
+				{
+					lastRejected = touchID;
+					SDL_Log("Touch ignored: touchID=%llu type=%d name='%s' mode=%d", (unsigned long long) touchID, (int) type, name ? name : "", (int) cfg.overlayMode);
+				}
+			}
+			break;
+		}
+
+		case SDL_EVENT_FINGER_MOTION:
+			TouchControls_HandleFingerMotion(&gTouchState, gTouchLayoutValid ? &gTouchLayout : NULL,
+											 touchID, SDL_GetTouchDeviceType(touchID), SDL_GetTouchDeviceName(touchID),
+											 event->tfinger.fingerID, event->tfinger.x, event->tfinger.y);
+			break;
+
+		case SDL_EVENT_FINGER_UP:
+			TouchControls_HandleFingerUp(&gTouchState, touchID, event->tfinger.fingerID);
+			break;
+
+		case SDL_EVENT_FINGER_CANCELED:
+			TouchControls_HandleFingerCanceled(&gTouchState, touchID, event->tfinger.fingerID);
+			break;
+
+		default:
+			break;
+	}
+#endif
+}
+
+// Drop fingers SDL no longer reports (OS gestures can swallow a FINGER_UP).
+static void PruneGhostTouchFingers(void)
+{
+#if !defined(__TVOS__)
+	if (!gTouchState.visible)
+		return;
+
+	bool anyActive = false;
+	for (int i = 0; i < TOUCH_MAX_FINGERS; i++)
+		anyActive |= gTouchState.fingers[i].active;
+	if (!anyActive)
+		return;
+
+	TouchLiveFinger live[TOUCH_MAX_FINGERS * 2];
+	int numLive = 0;
+
+	int numDevices = 0;
+	SDL_TouchID* devices = SDL_GetTouchDevices(&numDevices);
+	if (devices)
+	{
+		for (int d = 0; d < numDevices; d++)
+		{
+			SDL_TouchID touchID = devices[d];
+			if (!TouchControls_IsDirectTouchDeviceAllowed(touchID, SDL_GetTouchDeviceType(touchID), SDL_GetTouchDeviceName(touchID)))
+				continue;
+
+			int numFingers = 0;
+			SDL_Finger** fingers = SDL_GetTouchFingers(touchID, &numFingers);
+			if (!fingers)
+				continue;
+
+			for (int f = 0; f < numFingers && numLive < (int) SDL_arraysize(live); f++)
+			{
+				live[numLive].touchId = touchID;
+				live[numLive].fingerId = fingers[f]->id;
+				numLive++;
+			}
+			SDL_free(fingers);
+		}
+		SDL_free(devices);
+	}
+
+	// ~10 frames of grace for transient drops.
+	TouchControls_PruneMissingFingers(&gTouchState, live, numLive, 10);
+#endif
+}
+
+static void ComputeTouchNeeds(bool needs[NUM_CONTROL_NEEDS])
+{
+	SDL_memset(needs, 0, sizeof(bool) * NUM_CONTROL_NEEDS);
+
+	if (!IsTouchControlsVisible())
+		return;
+
+	const TouchOutputState* out = &gTouchState.output;
+
+	if (gTouchLayout.context == kTouchContext_Gameplay)
+	{
+		needs[kNeed_Jump]			= out->jump;
+		needs[kNeed_Shoot]			= out->shoot;
+		needs[kNeed_PunchPickup]	= out->punch;
+		needs[kNeed_PrevWeapon]		= out->prevWeapon;
+		needs[kNeed_NextWeapon]		= out->nextWeapon;
+		needs[kNeed_CameraMode]		= out->camera;
+		needs[kNeed_UIPause]		= out->pause;
+	}
+	else
+	{
+		// The same arrows drive menus and the high score name entry.
+		needs[kNeed_UIUp]		= needs[kNeed_TextEntry_CharPP]	= out->uiUp;
+		needs[kNeed_UIDown]		= needs[kNeed_TextEntry_CharMM]	= out->uiDown;
+		needs[kNeed_UILeft]		= needs[kNeed_TextEntry_Left]	= out->uiLeft;
+		needs[kNeed_UIRight]	= needs[kNeed_TextEntry_Right]	= out->uiRight;
+		needs[kNeed_UIConfirm]	= needs[kNeed_TextEntry_Done]	= out->uiConfirm;
+		needs[kNeed_UIBack]		= needs[kNeed_TextEntry_Bksp]	= out->uiBack;
+		needs[kNeed_Jump]		= out->uiConfirm;				// holding OK fast-forwards the bonus tally
+	}
+}
+
+/********************** APP LIFECYCLE **********************/
+//
+// On Android these arrive on the UI thread, so only touch thread-safe state here
+// and let the game thread act on gAppWentToBackground in UpdateInput.
+//
+
+static bool SDLCALL HandleAppLifecycleEvent(void* userdata, SDL_Event* event)
+{
+	(void) userdata;
+
+	switch (event->type)
+	{
+		case SDL_EVENT_WILL_ENTER_BACKGROUND:
+		case SDL_EVENT_DID_ENTER_BACKGROUND:
+			OGL_OnAppWillEnterBackground();
+			SDL_SetAtomicInt(&gAppWentToBackground, 1);
+			break;
+
+		case SDL_EVENT_DID_ENTER_FOREGROUND:
+			OGL_OnAppDidEnterForeground();
+			break;
+
+		default:
+			break;
+	}
+
+	return true;
+}
+
+void InstallInputEventWatch(void)
+{
+	// Remove-then-add is idempotent and survives an SDL_Quit/SDL_Init cycle,
+	// which can happen when Android reuses the process.
+	SDL_RemoveEventWatch(HandleAppLifecycleEvent, NULL);
+	if (!SDL_AddEventWatch(HandleAppLifecycleEvent, NULL))
+		SDL_Log("Could not install the app lifecycle event watch: %s", SDL_GetError());
+}
+
+static void ProcessLifecycleFlags(void)
+{
+	if (SDL_SetAtomicInt(&gAppWentToBackground, 0))
+	{
+		TouchControls_ClearFingers(&gTouchState);
+
+		// Come back to a paused game rather than mid-fight; this also gives
+		// touch-only players with the overlay turned off a way into the pause menu.
+		if (gIsInGame && !gGamePaused)
+			gBackgroundPausePending = true;
+	}
+}
+
+/********************** DRAW TOUCH CONTROLS **********************/
+
+static void DrawTouchSprite(int group, int type, float cx, float cy, float size)
+{
+	MOMaterialObject* mo = gSpriteGroupList[group][type].materialObject;
+
+	// The touch group outlives screen changes. Its textures stay valid because the
+	// game keeps one GL context for its whole run; just follow the current view.
+	if (group == SPRITE_GROUP_TOUCH)
+		mo->objectData.setupInfo = gGameViewInfoPtr;
+
+	MO_DrawMaterial(mo);
+
+	float aspect = (float) mo->objectData.height / (float) mo->objectData.width;
+	float hw = size * 0.5f;
+	float hh = size * aspect * 0.5f;
+
+	glBegin(GL_QUADS);
+	glTexCoord2f(0, 0);	glVertex2f(cx - hw, cy - hh);
+	glTexCoord2f(1, 0);	glVertex2f(cx + hw, cy - hh);
+	glTexCoord2f(1, 1);	glVertex2f(cx + hw, cy + hh);
+	glTexCoord2f(0, 1);	glVertex2f(cx - hw, cy + hh);
+	glEnd();
+}
+
+static bool GetShootButtonWeapon(int* outWeaponType)
+{
+	if (!gIsInGame
+		|| gLevelNum == LEVEL_NUM_SAUCER
+		|| !gSpriteGroupList[SPRITE_GROUP_INFOBAR])
+	{
+		return false;
+	}
+
+	int type = gPlayerInfo.currentWeaponType;
+	if (type < 0 || type >= NUM_WEAPON_TYPES)
+		return false;
+
+	*outWeaponType = type;
+	return true;
+}
+
+void DrawTouchControls(void)
+{
+	if (!IsTouchControlsVisible())
+		return;
+
+	if (!gTouchLayoutValid)
+		RefreshTouchLayout();
+
+	if (!gSpriteGroupList[SPRITE_GROUP_TOUCH])
+		LoadSpriteGroup(SPRITE_GROUP_TOUCH, TOUCH_SObjType_COUNT, "touch");
+
+	OGL_PushState();
+
+	SetInfobarSpriteState(true);					// 2D ortho centered on the screen, no lighting or depth
+	glDisable(GL_FOG);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+	const uint8_t opacity = gGamePrefs.touchOpacity;
+	const float fade = gGammaFadeFrac;				// fade along with the scene
+	const OGLColorRGB idleTint = {0.92f, 0.94f, 0.92f};
+	const OGLColorRGB pressedTint = {1.0f, 1.0f, 1.0f};
+
+			/* MOVEMENT STICK */
+
+	if (gTouchLayout.stick.enabled)
+	{
+		const TouchStickSpec* st = &gTouchLayout.stick;
+		const bool active = gTouchState.stickFingerActive;
+		float baseX = (st->floating && active) ? gTouchState.stickAnchorX : st->restX;
+		float baseY = (st->floating && active) ? gTouchState.stickAnchorY : st->restY;
+
+		float alpha = TouchControls_GetOpacityAlpha(opacity, active);
+		if (st->floating && !active)
+			alpha *= 0.55f;								// a ghost of where the stick will appear
+
+		gGlobalTransparency = alpha * fade;
+		gGlobalColorFilter = active ? pressedTint : idleTint;
+		DrawTouchSprite(SPRITE_GROUP_TOUCH, TOUCH_SObjType_StickBase, baseX, baseY, st->ringDiameter);
+		DrawTouchSprite(SPRITE_GROUP_TOUCH, TOUCH_SObjType_StickNub,
+						baseX + gTouchState.stickX * st->maxTravel,
+						baseY + gTouchState.stickY * st->maxTravel,
+						st->nubDiameter * (active ? 0.94f : 1.0f));
+	}
+
+			/* BUTTONS */
+
+	for (int i = 0; i < gTouchLayout.numButtons; i++)
+	{
+		const TouchButtonSpec* btn = &gTouchLayout.buttons[i];
+		bool pressed = btn->control > kTouchControl_None && btn->control < NUM_TOUCH_CONTROLS
+					   && gTouchState.controlPressed[btn->control];
+
+		float alpha = TouchControls_GetOpacityAlpha(opacity, pressed) * fade;
+		float size = btn->diameter * (pressed ? 0.92f : 1.0f);
+
+		gGlobalTransparency = alpha;
+		gGlobalColorFilter = pressed ? pressedTint : idleTint;
+
+		int weaponType;
+		if (btn->control == kTouchControl_Shoot && GetShootButtonWeapon(&weaponType))
+		{
+			// Show the weapon that will fire, just like the infobar's selection.
+			DrawTouchSprite(SPRITE_GROUP_TOUCH, TOUCH_SObjType_Blank, btn->cx, btn->cy, size);
+
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+			gGlobalTransparency = alpha * 0.8f;
+			DrawTouchSprite(SPRITE_GROUP_INFOBAR, INFOBAR_SObjType_PulseGunGlow + weaponType, btn->cx, btn->cy, size * 0.62f);
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+			gGlobalTransparency = alpha;
+			DrawTouchSprite(SPRITE_GROUP_INFOBAR, INFOBAR_SObjType_PulseGun + weaponType, btn->cx, btn->cy, size * 0.58f);
+		}
+		else
+		{
+			DrawTouchSprite(SPRITE_GROUP_TOUCH, btn->spriteId, btn->cx, btn->cy, size);
+		}
+	}
+
+	gGlobalColorFilter = (OGLColorRGB) {1, 1, 1};
+	gGlobalTransparency = 1.0f;
+	gGlobalMaterialFlags = 0;
+
+	OGL_PopState();
 }
