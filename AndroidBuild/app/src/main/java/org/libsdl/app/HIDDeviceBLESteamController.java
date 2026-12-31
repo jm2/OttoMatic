@@ -236,14 +236,13 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         mOperations = new LinkedList<GattOperation>();
         mHandler = new Handler(Looper.getMainLooper());
 
-        // Under the lock that isCurrentGatt() takes, so callbacks for this client wait until it
-        // is stored. The caller holds the HIDDeviceManager lock, which comes first, as in
-        // shutdown().
+        // Stored under the client lock, like a replacement, so isCurrentGatt() can't see the
+        // client's first callbacks before the client itself.
         synchronized (mClientLock) {
+            mHasEnabledNotifications = false;
+            mHasSeenInputUpdate = false;
             mGatt = connectGatt();
         }
-        mHasEnabledNotifications = false;
-        mHasSeenInputUpdate = false;
         // final HIDDeviceBLESteamController finalThis = this;
         // mHandler.postDelayed(new Runnable() {
         //     @Override
@@ -328,9 +327,10 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
     }
 
     // False for callbacks from a client that has been replaced or shut down. It takes the lock
-    // that the constructor and replaceGattClient() hold while they connect a client and store
-    // it, so a callback for a new client that arrives before connectGatt() has returned waits
-    // until the client is stored instead of being dropped. Callers hold neither lock.
+    // that creating and replacing a client hold until the new client is stored: a new client's
+    // first callback can arrive on a Binder thread before connectGatt() returns, and without
+    // the lock it would be taken for a replaced client's and dropped. Callbacks don't hold
+    // mOperations when they call this, so the lock order holds.
     private boolean isCurrentGatt(BluetoothGatt gatt) {
         synchronized (mClientLock) {
             return gatt != null && gatt == mGatt;
